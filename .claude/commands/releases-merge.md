@@ -22,13 +22,16 @@ Before doing anything else, get the release story key. If the user (or `/release
 
 Fetch that story to get the authoritative PR list. Parse the story's description — the PRs are listed under the `### Dependencies` / `* Release PRs:` section. Extract every `github.com/{GITHUB_ORG}/*/pull/NNN` URL.
 
-Each PR is classified into one of **four** repo classes:
+Each PR is classified into one of **five** repo classes:
 - **MT (Multi-Tenant)**: `{GITHUB_ORG}/{RELEASE_APP_REPO}` repo
 - **RUX**: `{GITHUB_ORG}/RUX` repo
+- **E2E**: `{GITHUB_ORG}/blt-e2e` repo — the automation suite. **Not merged in this phase** (see the note below). It is **not** an ST repo.
 - **SUTS-API**: `{GITHUB_ORG}/SUTS-API` repo — **staging-based** (PRs base on `staging`, like MT and RUX), even though its GitHub default branch is `master`. It is **not** an ST repo.
 - **ST (Single-Tenant)**: any other repo
 
 > **SUTS-API is released by `{SUTS_API_RELEASE_OWNER}` only** (confirmed 2026-09-21). **Do not merge a SUTS-API PR in this phase.** Report it in the final output as handed off to `{SUTS_API_RELEASE_OWNER}`, with its PR URL and gate status, and carry on with the other repos. Never retarget a SUTS-API PR to `master` — its expected base is `staging`.
+
+> **blt-e2e goes out last — skip it in this phase** (confirmed 2026-11-24). The automation suite contains tests for behavior that is not released yet, so merging it now would make the Phase 4/5 regression gates fail and block the release. **Do not merge, tag or retarget a `blt-e2e` PR here.** Leave it out of Step 1 (migration scan) and Step 3 (ST processing), and report it in the final output as *deferred — merge and deploy after the MRNexus production deploy*, with its PR URL and gate status (including whether it still lacks an approver). Triage lists it after the RUX PRs for this reason. After the MRNexus production deploy completes, run **Step 6** below to merge it.
 
 > **RUX is in scope as of 2026-08-25.** RUX follows the **same staging-based process as `{RELEASE_APP_REPO}`** — feature PRs base on `staging`, a `staging` → `main` release PR is opened with the same title convention, CI runs (PR-title conventions, Snyk), and `/fast-forward` merges it and cuts the tag. Any older instruction to omit RUX PRs or treat them as another team's responsibility is obsolete. Process the two app repos as **parallel, independent tracks**: a RUX blocker never holds up the MT release, and vice versa.
 
@@ -85,7 +88,7 @@ gh api repos/{GITHUB_ORG}/{APP_REPO}/compare/main...staging
 
 ## Step 3 — Process ST PRs (one at a time, in report order)
 
-For each ST PR (any repo except `{RELEASE_APP_REPO}`, `RUX` and `SUTS-API`):
+For each ST PR (any repo except `{RELEASE_APP_REPO}`, `RUX`, `SUTS-API` and `blt-e2e`):
 
 ### 3a — Validate base branch
 ```
@@ -187,6 +190,27 @@ Merge RUX PRs **one at a time**, and after each merge:
 **Never block the other tracks on a RUX pause.** While waiting on a RUX rebase, the `{RELEASE_APP_REPO}` and ST work continues — the tracks are independent (see Track independence above). Only the RUX track waits.
 
 > A `BEHIND` RUX PR arriving at this step is expected and needs no commentary about triage having missed it. What *would* be a real finding is `CONFLICTING`/`DIRTY` — a genuine conflict. **Stop the repo's merges and ask the user** (see "Conflict mid-run" above). Note that triage having passed it `CLEAN` is not a triage failure when an earlier merge in *this* run moved the head — that is PRs in the release interacting, which is precisely why the run stops to ask rather than skipping ahead.
+
+### 4b-i — MT only: cancel the stale staging push CI runs (standard, after the last MRNexus merge)
+
+Every merge into `{RELEASE_APP_REPO}` `staging` fires its own push-triggered `PHPUnit Tests` run, and those jobs all queue on the single `ubuntu-latest-m` runner pool. A release with dozens of PRs leaves dozens of **superseded** runs queued ahead of the run for the final head commit, which delays the one check on the release PR that is still `pending` (observed 2026-11-24: 8 stale push runs queued, the release PR's own `pull_request` PHPUnit run had already passed). Only the run for the **head commit** matters.
+
+Immediately after the last MRNexus feature PR merges (before or right after opening the release PR), cancel every queued or in-progress push-triggered run on `staging` **except the one for the current head SHA**:
+
+```bash
+HEAD=$(gh api repos/{GITHUB_ORG}/{RELEASE_APP_REPO}/branches/staging --jq '.commit.sha')
+IDS=$(gh api "repos/{GITHUB_ORG}/{RELEASE_APP_REPO}/actions/runs?branch=staging&event=push&per_page=100" --paginate \
+  --jq ".workflow_runs[] | select((.status==\"queued\" or .status==\"in_progress\" or .status==\"waiting\" or .status==\"pending\") and .head_sha!=\"$HEAD\") | .id")
+for id in $IDS; do gh api -X POST repos/{GITHUB_ORG}/{RELEASE_APP_REPO}/actions/runs/$id/force-cancel --silent; done
+# VERIFY — do not trust "Request to cancel submitted":
+for id in $IDS; do gh api repos/{GITHUB_ORG}/{RELEASE_APP_REPO}/actions/runs/$id --jq '"\(.id) \(.status)/\(.conclusion)"'; done
+```
+
+> **Use `force-cancel`, paginate, and verify.** Observed 2026-11-24: plain `gh run cancel` returned "Request to cancel submitted" for runs whose PHPUnit job was `queued` waiting on a runner, yet they stayed `queued` for 10+ minutes; only `POST .../force-cancel` ended them. A `gh run list --limit N` piped through a filter also undercounted (8 reported, 22 actually stale, including 5 older runs already `in_progress` and holding runner slots). Query the REST API with `--paginate`, cancel `in_progress` stale runs as well as queued ones, and re-read each run's status afterwards — report the verified count, not the submitted count.
+
+- Cancel only `push` runs on `staging` for older SHAs. **Never cancel `pull_request` runs** — those belong to other developers' branches — and never cancel the head-SHA run or any run on `main`.
+- Report how many were cancelled. A run that already completed is left alone.
+- This is housekeeping, not a gate: if the cancel fails or the list is empty, say so and carry on. RUX needs no equivalent unless its queue is observed backing up.
 
 ### 4c — Create the staging → main PR
 After all feature PRs are merged into that repo's staging, create the release PR:
@@ -409,6 +433,44 @@ Flagged / Skipped:
 ```
 
 Omit any track section that had no PRs today. If there are no flagged/skipped PRs, omit that section too.
+
+---
+
+## Step 6 — Merge the deferred `blt-e2e` PR (only after the MRNexus production deploy)
+
+Run this **only after** the MRNexus production deploy (Phase 5) has reached a terminal conclusion, and only when the release story's Dependencies list contains a `blt-e2e` PR (the last bullet, after the RUX PRs). It is never part of Steps 1–5. If the user says production is done and to proceed with blt-e2e, that is the trigger — a staging-mirror problem or a still-running `deploy-staging` job does **not** block it (blt-e2e touches no deploy peer), but never run it while the MRNexus production deploy itself is still in progress, because the new tests assert behavior that is only live once that deploy finishes.
+
+Confirmed by the user 2026-11-24 (BLTE-27706): **blt-e2e merges straight to its default branch (`master`) and the feature branch is then deleted. There is no tag and no release.** Its "deploy" is simply **running the regression suite** (the tests *are* the deliverable): after the merge, trigger the automation-sites regression against the **latest `{RELEASE_APP_REPO}` release tag** — see step 6 below.
+
+1. Re-check the PR immediately before merging:
+   ```bash
+   gh pr view {number} --repo {GITHUB_ORG}/blt-e2e --json state,baseRefName,headRefName,reviewDecision,mergeable,mergeStateStatus
+   ```
+   - `MERGED` → skip with a note. `CONFLICTING`/`DIRTY` → stop and ask the user. `UNKNOWN` → wait and re-query.
+   - Base must be the repo's default branch (`gh repo view {GITHUB_ORG}/blt-e2e --json defaultBranchRef --jq .defaultBranchRef.name`, currently `master`). `staging` or a feature branch is a base error — apply the same Shape A/B rules as ST (retarget only an exact `staging` swap; ask on any other base).
+   - Needs `reviewDecision == APPROVED`. If it still reads `REVIEW_REQUIRED`/`BLOCKED`, report that the PR needs an approver and stop — do not force-merge.
+2. Merge with a merge commit and delete the head branch in the same call:
+   ```bash
+   gh pr merge {number} --repo {GITHUB_ORG}/blt-e2e --merge --delete-branch
+   ```
+3. **Verify, don't assume** — read the state back:
+   ```bash
+   gh pr view {number} --repo {GITHUB_ORG}/blt-e2e --json state,mergedAt,mergeCommit,mergedBy
+   gh api repos/{GITHUB_ORG}/blt-e2e/branches/{headRefName}    # expect 404 "Branch not found"
+   gh api repos/{GITHUB_ORG}/blt-e2e/branches/{default_branch} --jq '.commit.sha'
+   ```
+   Report: `✓ blt-e2e PR #{N} ({JIRA}) merged → {default_branch} @ {sha}; branch {headRefName} deleted`.
+4. **Do not** create a tag or release for `blt-e2e`, and do not run Step 3b–3e's version/tag logic on it. Offer one only if the user asks.
+5. If a ticket carries more than one `blt-e2e` PR, an earlier one already `MERGED` is simply skipped (it was dropped from Dependencies at triage); merge the open one.
+6. **"Deploy" = run the regression suite on the automation sites against the latest MRNexus release.** After the merge is verified, offer to run the same automation-sites-only regression as Phase 4, but pointed at the just-released MRNexus **tag** (not the `staging` branch) so the new `blt-e2e` tests run against what is actually live:
+   ```bash
+   TAG=$(gh release list --repo {GITHUB_ORG}/{RELEASE_APP_REPO} --limit 1 --json tagName --jq '.[0].tagName')
+   gh workflow run deploy-production.yml --repo {GITHUB_ORG}/{RELEASE_DEPLOY_REPO} \
+     --field deploy-target="Deploy to automation sites only" --field release-tag=$TAG
+   ```
+   Follow `/releases-regression` Steps 2–3 for polling and evaluating (entire run `success`, e2e jobs actually ran, none skipped). First confirm **no run is in flight** on `{RELEASE_DEPLOY_REPO}` (the same shared-peer rule as Phase 5 — including a still-running `deploy-staging` job from the production run; wait for it). It deploys only the automation sites, never production. Treat a failure here as a real finding to report (a new test failing against the released build), not as a release blocker — the release is already live. Ask the user before triggering.
+
+> Why last (2026-11-24, BLTE-27706): the automation suite contains tests for behavior that is not released yet, so merging it before the MRNexus deploy would fail the Phase 4/5 regression gates and block the release.
 
 ---
 

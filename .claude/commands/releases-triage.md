@@ -160,9 +160,10 @@ For each discovered PR, parse `<repo>` from `github.com/{GITHUB_ORG}/<repo>/pull
 - `<repo> == {RELEASE_APP_REPO}` (`MRNexus`) → **MT**.
 - `<repo> == RUX` → **RUX**. A second staging-based app repo, released on the same cadence as `{RELEASE_APP_REPO}` — PRs base on `staging`, it runs full CI (PR-title conventions, Snyk), it carries its own release tags (e.g. `v22.11.3`) cut by a fast-forward of `staging` → `main`, and its default branch is `main`.
 - `<repo> == SUTS-API` → **SUTS-API**. A **staging-based** repo: PRs base on `staging`, exactly like `{RELEASE_APP_REPO}` and `RUX`. Its GitHub *default* branch is `master`, which makes it look like an ST repo — **it is not.** Never retarget a SUTS-API PR to `master`.
+- `<repo> == blt-e2e` → **E2E**. The automation suite (added 2026-11-24, BLTE-27706). It is gated and listed like any PR, but it **goes out last**: it contains tests for behavior that is not released yet, so merging or deploying it with the release would fail the regression gates (Phases 4 and 5) and block the release. It is **not merged in Phase 3 and not deployed in Phase 5** — after the MRNexus production deploy, the user circles back and merges and deploys it. Its default branch is `master` (look it up per Gate 5 like any ST repo).
 - Any other repo → **ST** (merges to the repo's default branch, own semver tag per `/releases-merge`).
 
-So there are **four** repo classes: **ST**, **MT** (`{RELEASE_APP_REPO}`), **RUX**, and **SUTS-API**. They are ordered ST → MT → RUX everywhere PRs are **listed** (see the `[PR LIST]` structure in Step 6); list SUTS-API PRs with the app repos, after MT.
+So there are **five** repo classes: **ST**, **MT** (`{RELEASE_APP_REPO}`), **RUX**, **E2E** (`blt-e2e`) and **SUTS-API**. They are ordered ST → MT → RUX → E2E → SUTS-API everywhere PRs are **listed** (see the `[PR LIST]` structure in Step 6); list SUTS-API PRs with the app repos, after MT. `blt-e2e` is **never** counted in the ST total — report it as its own term — and an open `blt-e2e` PR that is merge-`BLOCKED` for lack of an approver is flagged so the user can get one before the post-deploy merge.
 
 > **SUTS-API is released by `{SUTS_API_RELEASE_OWNER}` only** (confirmed 2026-09-21). Triage gates SUTS-API PRs, reports them, and lists them in Dependencies like any other — but **do not merge or release a SUTS-API PR in Phase 3.** Hand it to `{SUTS_API_RELEASE_OWNER}` and note in the report that the release of that PR is theirs. Treat the base expectation as `staging` (same as RUX/MRNexus); only the *who releases it* differs.
 
@@ -508,7 +509,7 @@ Notes: [what the user needs in order to decide — who left the unresolved threa
 ### Closing lines
 
 After the flagged blocks, include a **Releasable set** line:
-`Releasable set: [X] PRs — [N] ST ([list repos]) + [M] MT + [R] RUX + [S] SUTS-API (released by `{SUTS_API_RELEASE_OWNER}`).` (omit a term whose count is zero)
+`Releasable set: [X] PRs — [N] ST ([list repos]) + [M] MT + [R] RUX + [E] blt-e2e (released last, after the MRNexus deploy) + [S] SUTS-API (released by `{SUTS_API_RELEASE_OWNER}`).` (omit a term whose count is zero)
 
 Then add only the lines that apply:
 
@@ -521,7 +522,7 @@ Then add only the lines that apply:
 - `Partial fix — only one half releasable: [ticket] ([repo]#[PR] excluded, [repo]#[PR] clean)` — for a ticket whose `RUX` / `{RELEASE_APP_REPO}` pair is split by the gates.
 - `Held for release blackout ([window]) — not P0/P1: [ticket] ({priority}), …` — excluded from Step 6's Dependencies list and from Phase 3 merging unless the user explicitly overrides.
 - `No PR found (chase developer): [ticket] — [summary], …`
-- `ST-only release — pipeline stops after Phase 3.` (only when every discovered PR is ST — i.e. **no** `{RELEASE_APP_REPO}`, **no** `RUX` **and no** `SUTS-API` PRs. A release containing RUX PRs is not ST-only. A release whose only non-ST PR is a SUTS-API one is also not ST-only: the ST PRs stop after Phase 3, but say explicitly that the SUTS-API PR is still outstanding with `{SUTS_API_RELEASE_OWNER}`.)
+- `ST-only release — pipeline stops after Phase 3.` (only when every discovered PR is ST — i.e. **no** `{RELEASE_APP_REPO}`, **no** `RUX` **and no** `SUTS-API` PRs. A release containing RUX PRs is not ST-only. A `blt-e2e` PR does not make a release non-ST-only: it is merged and deployed after the MRNexus deploy, so it never triggers Phases 4–5 on its own. A release whose only non-ST PR is a SUTS-API one is also not ST-only: the ST PRs stop after Phase 3, but say explicitly that the SUTS-API PR is still outstanding with `{SUTS_API_RELEASE_OWNER}`.)
 
 If **nothing** was flagged, say so plainly — e.g. `All [N] requests are clean — nothing needs your review.` — and go straight to the closing lines.
 
@@ -534,7 +535,7 @@ In an exceptions-only report the counts are the **only** representation most req
 - `[N] linked tickets` **==** the number of qualifying entries collected in Step 2 (count the `outwardIssue` entries in `issuelinks`, don't re-tally from your own report blocks). Count **every** qualifying link, including Epics and any other issue type — the link type is the only filter (Step 2).
 - `[C] clean + [F] need review` **==** `[N]`
 - `[X] releasable PRs` **==** total PRs discovered − gate-excluded (unresolved comments / not approved / CI failed / merge conflicts) − blackout-HELD − no-PR tickets − already-released PRs (Step 3.5c). A `BEHIND` RUX PR is **not** gate-excluded and still counts toward `[X]`.
-- `[N] ST + [M] MT + [R] RUX + [S] SUTS-API` **==** `[X]`
+- `[N] ST + [M] MT + [R] RUX + [E] blt-e2e + [S] SUTS-API` **==** `[X]`
 - Tickets and PRs are **not** 1:1 — a ticket can contribute two PRs (RUX + `{RELEASE_APP_REPO}`), so never assume the PR count equals the linked-ticket count. Derive each independently.
 - The Step 6 Dependencies list contains exactly `[X]` bullets
 
@@ -684,12 +685,19 @@ One bullet per PR = **just the PR link** — no Smoke-Check URL, SUTS, or migrat
 * [https://github.com/{GITHUB_ORG}/RUX/pull/{N}](https://github.com/{GITHUB_ORG}/RUX/pull/{N})
 ```
 
-**PR ordering rule — ST, then MT, then RUX, then SUTS-API:**
+**PR ordering rule — ST, then MT, then RUX, then blt-e2e, then SUTS-API:**
 
-1. **ST PRs first** — every repo that is not `{RELEASE_APP_REPO}`, `RUX` or `SUTS-API`. Group by repo, sort repos **alphabetically** by repo name; where one repo has multiple PRs, sort those by **PR number ascending**.
+1. **ST PRs first** — every repo that is not `{RELEASE_APP_REPO}`, `RUX`, `blt-e2e` or `SUTS-API`. Group by repo, sort repos **alphabetically** by repo name; where one repo has multiple PRs, sort those by **PR number ascending**.
 2. **`{RELEASE_APP_REPO}` (MT) PRs next** — sorted by **PR number ascending**.
 3. **`RUX` PRs next** — sorted by **PR number ascending**.
-4. **`SUTS-API` PRs last** — sorted by **PR number ascending**. They sit at the end because they are **not merged in Phase 3** (`{SUTS_API_RELEASE_OWNER}` releases them); keeping them in their own trailing block stops `/releases-merge` from reading one as an ST or app-repo PR.
+4. **`blt-e2e` PRs next** — sorted by **PR number ascending**. They sit after RUX, in their own trailing block, because they are **not merged in Phase 3 or deployed in Phase 5** — the automation suite tests unreleased behavior and has to go out after the MRNexus deploy. Keeping them out of the ST block stops `/releases-merge` from merging one as an ST PR. A `blt-e2e` PR is listed even if it is not yet approved when the user explicitly says to include it; flag the missing approval in the report.
+5. **`SUTS-API` PRs last** — sorted by **PR number ascending**. They sit at the end because they are **not merged in Phase 3** (`{SUTS_API_RELEASE_OWNER}` releases them); keeping them in their own trailing block stops `/releases-merge` from reading one as an ST or app-repo PR.
+
+When the list contains a `blt-e2e` PR, add this line directly under the bullet list (before `### Scope`) so a reader of the story sees why it is last:
+
+`The final bullet (blt-e2e, the automation suite) is released last, after the MRNexus production deploy. It is not merged or deployed with the PRs above.`
+
+(Adjust "final bullet" to "last bullet before the SUTS-API PRs" when a SUTS-API PR follows it.) If a ticket has an earlier `blt-e2e` PR that is already `MERGED`, drop that PR as already released (Step 3.5c) and list only the open one.
 
 Order by repo class, **not** by ticket. A ticket with PRs in two repos contributes one bullet to each section; its PRs are deliberately not adjacent in the list.
 
@@ -711,13 +719,13 @@ After the Jira description has been written (Step 6), launch Chrome tabs so the 
 
 Tabs are emitted in **ticket groups**. A group is **one Jira tab followed by every PR that ticket owns**, contiguously. A ticket never gets more than one Jira tab, and a ticket's PRs are never separated from each other by another ticket's tabs.
 
-Group order follows the story's **Dependencies PR list** (Step 6) — the ST → MT → RUX → SUTS-API order that `/releases-merge` reads top-to-bottom — not the story's link order.
+Group order follows the story's **Dependencies PR list** (Step 6) — the ST → MT → RUX → blt-e2e → SUTS-API order that `/releases-merge` reads top-to-bottom — not the story's link order.
 
 Build the list in two passes:
 
 1. **Dependencies pass.** Walk the Dependencies PR list top-to-bottom. For each PR:
    - If its owning ticket has **already been emitted**, **skip this PR entirely** — it was already opened as part of that ticket's group. Do not emit a second Jira tab, and do not emit the PR again.
-   - Otherwise, emit the group: the ticket's Jira URL, then **all** of that ticket's PRs. Order the ticket's own PRs among themselves by repo class (ST → MT → RUX → SUTS-API), matching Dependencies order. This **pulls a later PR forward** into the group — that is intended, and it is why the skip rule above exists.
+   - Otherwise, emit the group: the ticket's Jira URL, then **all** of that ticket's PRs. Order the ticket's own PRs among themselves by repo class (ST → MT → RUX → blt-e2e → SUTS-API), matching Dependencies order. This **pulls a later PR forward** into the group — that is intended, and it is why the skip rule above exists.
 2. **Trailing pass (excluded / no-PR tickets).** After the Dependencies pass, append a group for every linked ticket **not** already emitted — i.e. tickets excluded from the Dependencies list: HELD (blackout, Step 3.8), `⚠ UNRESOLVED COMMENTS` (Step 3.5b), `⚠ MERGE CONFLICTS` / `⚠ STACKED PR` (Step 3.5b), `⚠ CI FAILED` (Step 3.5b), `⚠ ALREADY RELEASED` (Step 3.5c), and `NEEDS MANUAL REVIEW` (no PR — Step 3.5). Walk these in Step 5 report (link) order. Emit each ticket's Jira URL followed by its discovered PR(s) if any — excluded tickets still have PRs worth reviewing; `NEEDS MANUAL REVIEW` tickets get the Jira tab only.
 
 **The grouped shape is the requirement, not an implementation detail.** A ticket with two PRs produces **3 tabs** (ticket, PR, PR) — never 4, and never a bare PR sitting under an unrelated ticket. If a ticket's PRs land in different repo sections of the Dependencies list, the group still stays contiguous at the position of that ticket's *first* PR.
