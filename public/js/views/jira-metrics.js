@@ -678,6 +678,8 @@ const KNOWN_FIELDS = [
   { id: 'versions',        name: 'Affects Versions',   schema: { type: 'array' } },
   { id: 'timespent',       name: 'Time Spent',         schema: { type: 'number' } },
   { id: 'timeestimate',    name: 'Time Estimate',      schema: { type: 'number' } },
+  { id: 'timeoriginalestimate', name: 'Original Estimate', schema: { type: 'number' } }, // seconds — tick "display as hours"
+  { id: 'customfield_10028', name: 'Story Points',     custom: true, schema: { type: 'number', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:float' } },
   { id: CUSTOM_FIELDS.SPRINT,       name: 'Sprint',       custom: true, schema: { type: 'array', custom: 'com.pyxis.greenhopper.jira:gh-sprint' } },
   { id: CUSTOM_FIELDS.QA_ENGINEER,  name: 'QA Engineer',  custom: true, schema: { type: 'array', items: 'user' } },
   { id: 'customfield_14515',         name: 'Capex Task',   custom: true, schema: { type: 'option' } },
