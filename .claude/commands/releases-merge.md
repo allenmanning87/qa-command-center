@@ -166,30 +166,42 @@ Report each merge as it completes.
 
 Run the pre-merge state check before each one. **If a PR reads `CONFLICTING`/`DIRTY`, stop that repo's merges and ask the user** — do not skip it and carry on down the list. In an app repo this matters more than in ST: every PR shares one `staging` head, so one conflict means the remaining PRs are no longer being merged against the base triage gated them on.
 
-#### RUX merges are serial — expect one rebase pause per remaining PR
+#### RUX merges are serial — update each branch yourself, then merge
 
-**In RUX, merging one PR puts every other open RUX PR into `BEHIND` immediately.** Merge commits are disabled (`allow_merge_commit: false`), so there is no merge commit to absorb the new `staging` head — each remaining branch must be updated before it can merge, even one that read `CLEAN` seconds earlier. This is normal RUX behavior, **not** a defect in the PR and **not** something triage failed to catch. `{RELEASE_APP_REPO}` and ST repos do not behave this way.
+**In RUX, merging one PR puts every other open RUX PR into `BEHIND` immediately.** Merge commits are disabled (`allow_merge_commit: false`), so there is no merge commit to absorb the new `staging` head — each remaining branch must be brought up to date before it can merge, even one that read `CLEAN` seconds earlier. This is normal RUX behavior, **not** a defect in the PR and **not** something triage failed to catch. `{RELEASE_APP_REPO}` and ST repos do not behave this way. A release with N RUX PRs therefore merges **strictly one at a time**, N times over.
 
-Practically: **with N RUX PRs, expect about N−1 rebase pauses.** Five RUX PRs means roughly four.
+**Do not wait for authors to rebase. Update the branch through the API and merge** (tested and confirmed by the user, 2026-12-08, BLTE-28284: RUX#2088 went `BEHIND` → update → `CLEAN` + still `APPROVED` → merged in about a minute; the user had been doing exactly this by hand in the PR page's "Update branch" button). The older note that repository rules block "Update branch" because Copilot review must re-run is **obsolete** — the approval survives the update and the checks simply re-run.
 
-Merge RUX PRs **one at a time**, and after each merge:
+**Update only the PR that is next in line — never all of them.** Every merge makes the whole queue `BEHIND` again, so bulk-updating the rest is wasted work (and re-triggers CI and Snyk on branches that will just go stale). The cycle is strictly: *update the next PR → wait for `CLEAN` + `APPROVED` → merge it → then update the following PR → merge it → …* — one branch touched at a time.
 
-1. Re-query the next PR's state before attempting it:
+For each remaining RUX PR, in ascending PR-number order:
+
+1. Read its state:
+   ```bash
+   gh pr view {number} --repo {GITHUB_ORG}/RUX --json state,mergeable,mergeStateStatus,reviewDecision,baseRefName,author
    ```
-   gh pr view {number} --repo {GITHUB_ORG}/RUX --json mergeStateStatus,mergeable,author
+   `UNKNOWN` just means GitHub is still recomputing after the previous merge — wait and re-read; and **`state == MERGED` PRs report `mergeable: UNKNOWN` forever**, so check `state` before looping on `UNKNOWN`.
+2. **`DIRTY` / `CONFLICTING`** → a genuine conflict. **Stop and ask** (see "Conflict mid-run"). This is the *only* thing that halts the RUX track.
+3. **`BEHIND`** → update the branch:
+   ```bash
+   gh api -X PUT repos/{GITHUB_ORG}/RUX/pulls/{number}/update-branch -H "Accept: application/vnd.github+json"
    ```
-2. **If it reads `CLEAN`** → merge it and continue.
-3. **If it reads `BEHIND`** → **pause the RUX track and tell the user**, naming the PR and its author:
+   It returns `202 "Updating pull request branch."`. A `422` whose message mentions a merge conflict means the update itself conflicts — treat it exactly like `DIRTY` (stop and ask). The update adds a merge commit to the author's branch, authored under the user's account; that is accepted for RUX release PRs, but never do it to a PR that is not in today's release.
+4. **Wait for `CLEAN` + `reviewDecision == APPROVED`.** After the update the PR passes through `BLOCKED` → `UNSTABLE` (required checks, mainly the `code/snyk` check, re-running) → `CLEAN`, typically 20–90 seconds. Poll every ~10–15 seconds, cap the wait at ~10 minutes, and if another merge lands first and it flips back to `BEHIND`, update it again.
+5. **Re-read the state immediately before merging** and merge only if it is still `OPEN` / `CLEAN` / `APPROVED`, base `staging`:
+   ```bash
+   gh pr merge {number} --repo {GITHUB_ORG}/RUX --squash
+   ```
+   A 5xx from the merge call can hide a successful merge — re-read `state` before treating it as a failure. After the merge, wait ~10–15 seconds for GitHub to recompute the remaining PRs before reading the next one.
+6. Repeat until every RUX PR is merged.
 
-   > `RUX #{number} ({JIRA}) is BEHIND — expected, #{previous} just merged. Author: {login}. Needs a rebase before it can merge.`
+**Run it as one background script, not a hand-driven loop.** A script that walks the list, updates, waits, merges and logs each step finishes ~45 PRs in well under an hour. It must: re-check state before every merge; `break` (not `continue`) on a **new** conflict; keep a `knownHeld` set of conflicts the user has already told dev about, and **skip those without stopping** (retrying them once at the end in case dev has fixed them); and **skip and report** a PR whose approval is lost after the update (`reviewDecision != APPROVED` for >90s — it needs a reviewer, which is not a conflict) rather than stopping the whole run. Report a final summary of merged / skipped-with-reason / still-open. Never run a second copy while one is running.
 
-   Then **wait for the user** to confirm the rebase has been pushed. Do not attempt the rebase yourself: GitHub's web "Update branch" button is blocked by repository rules (Copilot review must re-run on changes), and pushing to another developer's branch is not yours to do.
-4. When the user says it's updated, **re-verify** with the same query and merge only once it actually reads `CLEAN` — never on someone's say-so alone.
-5. Repeat until every RUX PR is merged.
+**Stop only for merge conflicts.** Everything else — `BEHIND`, `BLOCKED`/`UNSTABLE` while checks re-run, a slow Snyk — is routine for RUX and needs no pause and no commentary. Overlap conflicts are common in a large RUX release because many accessibility PRs touch the same shared components (`data-table-*`, `datepicker`, `business-task`): when one happens, name the PR, its author and the overlapping files, tell the user the author must resolve it, and hold that PR out while the rest continue (once the user acknowledges it).
 
-**Never block the other tracks on a RUX pause.** While waiting on a RUX rebase, the `{RELEASE_APP_REPO}` and ST work continues — the tracks are independent (see Track independence above). Only the RUX track waits.
+**Never block the other tracks on RUX.** The `{RELEASE_APP_REPO}` and ST work continues regardless — the tracks are independent (see Track independence above).
 
-> A `BEHIND` RUX PR arriving at this step is expected and needs no commentary about triage having missed it. What *would* be a real finding is `CONFLICTING`/`DIRTY` — a genuine conflict. **Stop the repo's merges and ask the user** (see "Conflict mid-run" above). Note that triage having passed it `CLEAN` is not a triage failure when an earlier merge in *this* run moved the head — that is PRs in the release interacting, which is precisely why the run stops to ask rather than skipping ahead.
+> A `BEHIND` RUX PR is expected and needs no commentary about triage having missed it. What *would* be a real finding is `CONFLICTING`/`DIRTY` — a genuine conflict. **Stop and ask the user** (see "Conflict mid-run" above). Triage having passed a PR `CLEAN` is not a triage failure when an earlier merge in *this* run moved the head — that is PRs in the release interacting, which is precisely why a conflict stops the run to ask rather than being skipped silently.
 
 ### 4b-i — MT only: cancel the stale staging push CI runs (standard, after the last MRNexus merge)
 
@@ -523,6 +535,6 @@ gh pr view {number} --repo {GITHUB_ORG}/{repo} --json state,mergeable,mergeState
 - For each app repo's staging→main PR: create it even if some of that repo's PRs were skipped, as long as at least one was merged. If zero PRs were merged for a repo, skip that repo's PR creation and note it.
 - **RUX and `{RELEASE_APP_REPO}` are parallel, independent tracks.** Same process, separate everything: staging branches, release PRs, CI runs, `/fast-forward` authorizations, tag series (`v22.x.y` vs `v1.x.y`), and deploys. A failure or hold on one track never blocks the other — run whichever tracks have PRs and report them separately.
 - **Never assume RUX is out of scope.** As of 2026-08-25 RUX releases are part of this process; releasing MT while silently dropping RUX ships half the work.
-- **A `BEHIND` RUX PR is expected, not a blocker.** Merging any RUX PR puts every other open RUX PR into `BEHIND` at once, so a release with N RUX PRs needs about N−1 rebases. Merge them serially: on each `BEHIND`, pause the RUX track, tell the user which PR and author, wait for confirmation, re-verify `CLEAN`, then merge (Step 4b). Never rebase the branch yourself — repository rules require Copilot review to re-run on changes, so the author does it locally. Other tracks keep running while RUX waits.
+- **A `BEHIND` RUX PR is expected, not a blocker — and you update it yourself.** Merging any RUX PR puts every other open RUX PR into `BEHIND` at once. Merge them serially: on `BEHIND`, call `PUT repos/{GITHUB_ORG}/RUX/pulls/{n}/update-branch`, wait for `CLEAN` + `APPROVED` (the Snyk check re-runs), re-check, then merge (Step 4b). **Only a merge conflict stops the RUX track** — stop and ask on a new one, skip (and report) one the user has already handed to dev. The old rule that the author must rebase and that "Update branch" is blocked by repository rules is obsolete (confirmed 2026-12-08, BLTE-28284). Other tracks keep running regardless.
 - Roll blocked tickets forward rather than holding the release: if a developer can't resolve a Copilot finding or rebase in time and the ticket is P2/P3, move it to the next release story and continue. P0/P1 tickets warrant chasing an answer instead. **This is a recommendation to put to the user, not a decision to make unilaterally** — rolling a ticket out of an authorized release changes what ships, so say what you propose and let them choose. It does not override the stop-on-conflict rule.
 - **A missing release tag is diagnosed, never waited out.** If no tag appears after `/fast-forward`, read the release workflow run (step 4g-ii) and report the real cause. A green run with `semantic-release` succeeding but the notify / fix-version jobs **skipped** means semantic-release deliberately declined because no commit carries a releasing prefix (`ci:`, `chore:`, `docs:`, `test:`, `style:`, `refactor:` do not release) — waiting will never produce a tag. Never report a bare "automation may still be running" timeout, never pass a non-existent tag to Phase 5, and never hand-create the tag as the default fix (it skips release notes and Fix Version stamping and can break the version series).
