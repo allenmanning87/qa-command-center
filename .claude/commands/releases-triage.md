@@ -849,9 +849,9 @@ Keep each batch in one `Start-Process` call so tab order within it is determinis
 - Report a one-line confirmation naming the group count, e.g. `Opened 65 tabs in Chrome (31 tickets + 34 PRs, 31 groups, 6 batches).`
 - **If the user says the pairings are wrong, do not relaunch from the same derivation.** Read back the list that was actually built (the scratchpad file or the `.ps1`), find the specific tab positions they are describing, and say plainly what the defect was before rebuilding. A relaunch that repeats the same grouping logic wastes their time twice.
 
-## Step 7 — Verify automation subtasks + description grade
+## Step 7 — Verify automation subtasks + description review
 
-After the description is written, confirm the two automation-created subtasks exist and (optionally) capture the description grade. The subtasks are normally already present on an existing story — the story data from Step 2 already contains `subtasks`.
+After the description is written, confirm the two automation-created subtasks exist and capture the AI ticket quality review of the new description. The subtasks are normally already present on an existing story — the story data from Step 2 already contains `subtasks`.
 
 Check for the two subtasks: **"Coding/Development"** and **"Manual Testing"**. If both are already present (from Step 2), proceed immediately. If either is missing (e.g. a freshly created story), re-fetch the story every ~15 seconds (up to 2 minutes / ~8 polls) using `getJiraIssue` with `fields: ["subtasks","comment"]`.
 
@@ -883,11 +883,18 @@ Once both subtasks are found, ensure each is configured (set only fields that ar
 2. Log 1h of work: call `addWorklogToJiraIssue` with `timeSpent: "1h"`
 3. Transition to Closed: load `getTransitionsForJiraIssue` and `transitionJiraIssue` via ToolSearch, use `getTransitionsForJiraIssue` to find the "Closed" transition ID (last observed: `431`), then call `transitionJiraIssue`
 
-### Description grade
-- Scan the story's comments for one authored by a user whose display name contains "Automation for Jira".
-- Extract the grade (e.g. `Ticket grade: good-A`). Expected: **`good-A`**.
-- If the grade is anything other than `good-A`, include it prominently in the final output so the user can review the description.
-- If no grading comment appears (the story may have been graded already on an earlier run), note it but do not block on it.
+### Description review (AI Ticket Quality Review)
+
+The ticket grader posts **one** comment headed `🤖 AI Ticket Quality Review` and **edits it in place** every time the description changes. So the comment that exists right after Step 6 is the review of the *previous* description — wait for the update.
+
+1. Note the time the Step 6 description write completed (`{WRITE_TIME}`).
+2. Fetch the story's comments (`listJiraIssueComments`, `responseContentFormat: "markdown"`) and find the one whose body starts with `AI Ticket Quality Review`.
+3. If that comment's `updated` time is **earlier** than `{WRITE_TIME}`, re-fetch every ~15 seconds (up to ~2 minutes / ~8 polls). If it never updates, report `— not yet refreshed` and do not block.
+4. If no such comment exists at all, report `— not yet graded` and do not block.
+5. Extract the `Overall Quality` grade (e.g. `OK-B`) and every issue in the comment with its severity (`MAJOR` / `MINOR`).
+6. **Flag MAJOR issues prominently** in the final output, one line each, so the user can fix the description. MINOR issues are listed on a single line but are not flagged. There is no expected grade — report whatever the grader says.
+
+> The grader reads only the description and comments, **not** Jira's linked-work-items field, so it may claim no tickets are linked when they are. Report that as the grader's finding, but note the links exist if Step 2 found any.
 
 ### Final output
 Always end with the story link regardless of subtask/grade status:
@@ -897,5 +904,6 @@ Story: https://{JIRA_BASE_URL}/browse/{STORY-KEY}
 PRs written to Dependencies: [N] ([list ST repos], [MT count], [RUX count])
 Review tabs: [✓ Opened N tabs in Chrome ([T] tickets + [P] PRs, [T] groups, [B] batches)] OR [⚠ Chrome launch failed — URL list printed above]
 Subtasks: [✓ Coding/Development ({JIRA_PROJECT}-XXXXX) + ✓ Manual Testing ({JIRA_PROJECT}-XXXXX)] OR [⚠ Not yet created — check automation]
-Description grade: [✓ good-A] OR [⚠ {actual grade} — review description] OR [— not yet graded]
+Description review: [✓ {grade} — no MAJOR issues] OR [⚠ {grade} — MAJOR: {issue 1}; {issue 2}] OR [— not yet graded / not yet refreshed]
+Other review issues: [{N} MINOR — {one-line each}] OR [none]
 ```
