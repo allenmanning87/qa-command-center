@@ -98,54 +98,56 @@ Keep the story's field/subtask/description data from this call for Phase 2 — n
 
 **Speed rule:** As soon as the linked-ticket list is finalized (end of Step 2), fire the per-ticket comment fetches for **all** tickets in one parallel batch. Once PRs are extracted (Step 3.2), fire the PR gates (Steps 3.5 and 3.6) for all discovered PRs in a second parallel batch. SUTS detection (3.7) and the blackout gate (3.8) reuse data already in hand — no extra calls.
 
-### Step 3.1 — Fetch ticket comments
+### Step 3.1 — Fetch the FULL comment thread of every ticket
 
-Fetch each linked ticket with `getJiraIssue`, `fields: ["summary","status","comment","priority"]`, `responseContentFormat: "markdown"`. Fetch all tickets in parallel.
+> **Never use the JQL search tool (`searchJiraIssuesUsingJql`) for comments.** It truncates every comment body to ~500 characters and returns only a handful of comments per issue. The PR link is usually at the *end* of a long "Code Review Handoff" comment (a `Links` section), so a truncated read makes the PR invisible. This caused 12 tickets to be wrongly reported as "no PR found" on 2026-12-08 (BLTE-28284). `getJiraIssue` in its compact view does not return comments at all.
 
-**Large response fallback:** If the tool output says `Output too large... saved to: C:/path/to/file.json`, use this Bash command to extract the comments (use forward slashes in the path):
+Use `listJiraIssueComments` (load it via ToolSearch) once per ticket:
+- `cloudId: "{JIRA_DOMAIN}"`, `issueIdOrKey`, `orderBy: "created"`, `maxResults: 100`, `responseContentFormat: "html"`.
+- **Use `html`, not `markdown`.** In markdown, an inline Jira card such as `PR (RUX): MUNIRevs/RUX#2085` loses its `href`, so no URL survives. HTML keeps the `href`. (The tool switches to HTML on its own whenever a comment holds mentions/media.)
+- **Page until `isLast` is true**, and check that returned comments == `total`. Never trust a result with fewer comments than `total`.
+- **Read all comments, oldest included.** The handoff comment with the PR is often the *oldest* PR-bearing comment (posted once by the developer, with later comments only discussing it). Do not read "the newest N comments" and stop.
+
+**Keep comment bodies out of your own context.** A 77-ticket release is ~600k tokens of HTML. Either parse each saved result file with `node -e` (see the extraction script below), or — for more than ~15 tickets — delegate the scan to read-only subagents (`model: sonnet`), ~25 tickets each, in parallel, with this contract: *list all comments in html, extract PR references by the Step 3.2 rules, return one compact line per ticket (`KEY | total | newest PR comment: date by author -> urls | older PR comments | note`), never paste bodies, report how many tickets were fully scanned.* Cross-check afterwards that the union of reported keys equals the Step 2 list.
+
+**Large response fallback:** if the tool output says it was saved to a file, parse it instead of reading it:
 
 ```bash
 node -e "
-const fs = require('fs');
-const raw = fs.readFileSync('C:/path/to/file.json', 'utf8');
-const data = JSON.parse(raw);
-const issue = Array.isArray(data) ? JSON.parse(data[0].text) : data;
-console.log('Key:', issue.key, '| Status:', issue.fields.status.name);
-function extractText(items) {
-  let out = [];
-  for (const i of (items||[])) {
-    if (i.type==='text') out.push(i.text);
-    else if (i.type==='mention') out.push(i.attrs.text);
-    else if (i.type==='inlineCard') out.push(i.attrs.url);
-    else if (i.type==='hardBreak') out.push('\n');
-    else if (i.content) out.push(...extractText(i.content));
-  }
-  return out;
-}
-const comments = issue.fields.comment.comments.slice(-10);
-for (const c of comments) {
-  const txt = extractText(c.body && c.body.content || []).join('');
-  console.log('['+c.created.substring(0,16)+'] '+c.author.displayName+':');
-  console.log(txt.substring(0,800));
-  console.log();
-}
+const fs=require('fs');
+const raw=JSON.parse(fs.readFileSync('C:/path/to/file.json','utf8'));
+const d=raw.data||raw; const comments=d.comments||[];
+const re1=/https:\/\/github\.com\/{GITHUB_ORG}\/([A-Za-z0-9._-]+)\/pull\/(\d+)/gi;
+const re2=/{GITHUB_ORG}\/([A-Za-z0-9._-]+)#(\d+)/g;
+console.log('total',d.total,'returned',comments.length,'isLast',d.isLast);
+for(const c of comments){const t=c.body||'';const s=new Set();let m;
+ for(const r of [re1,re2]){r.lastIndex=0;while((m=r.exec(t)))s.add('https://github.com/{GITHUB_ORG}/'+m[1]+'/pull/'+m[2]);}
+ if(s.size)console.log(c.created.slice(0,16),c.author.displayName,[...s].join(' '));}
 "
 ```
 
 Note: Python is not available on this machine — always use Node.js (`node -e`) for Bash scripting.
 
-**Markdown response path:** If the tool returns a markdown string directly (no file save), scan only the last ~10 comment blocks (search from the bottom of the response) rather than reading the full output.
+### Step 3.2 — Extract PR references from comments
 
-### Step 3.2 — Extract PR URLs from comments
+A PR is referenced in **five** shapes in real comments. Catch all of them:
 
-Scan each ticket's comment bodies for PR URLs matching `github.com/{GITHUB_ORG}/<repo>/pull/<N>`. **PRs appear in two forms in real comments — you must catch both:**
+1. **Plain/markdown URL:** `https://github.com/{GITHUB_ORG}/<repo>/pull/<N>`, including `[#6899](https://…/pull/6899)`.
+2. **`href` on an inline card or link:** `<a href="https://github.com/{GITHUB_ORG}/RUX/pull/2065" data-card-appearance="inline">…</a>` — the link *text* may be a PR title (`fix: BLI-8948 … · Pull Request #7236 · MUNIRevs/MRNexus`), a bare `#7788`, or `MUNIRevs/RUX#2085`. Read the `href`.
+3. **Atlassian smartlink:** `<custom data-type="smartlink" …>https://github.com/…/pull/456</custom>`.
+4. **Repo-qualified text with no URL (markdown rendering):** `MUNIRevs/RUX#2085`, `PR (RUX): MUNIRevs/RUX#2085`. Normalise to `https://github.com/{GITHUB_ORG}/RUX/pull/2085`.
+5. **Prose only:** `pushed to PR #7888`, `PR 7430`. The repo is not named. **Do not report these as a URL.** Treat as a lead: resolve it with `gh pr view <N> --repo {GITHUB_ORG}/{RELEASE_APP_REPO} --json title,state,headRefName` (try the app repo first), and only accept it when the PR title or branch contains the ticket key. Accepted → confidence **MEDIUM**, and say so in the report. Rejected → ignore it.
 
-- **Markdown links:** `[#6899](https://github.com/{GITHUB_ORG}/MRNexus/pull/6899)` — the URL is in the parens (the link text may be `#N`, a repo path, or prose).
-- **Atlassian smartlinks:** `<custom data-type="smartlink" data-id="...">https://github.com/{GITHUB_ORG}/alaska/pull/456</custom>` — the URL is the element's text content.
+Regexes to apply to the raw HTML: `https://github\.com/{GITHUB_ORG}/[A-Za-z0-9._-]+/pull/\d+` and `{GITHUB_ORG}/[A-Za-z0-9._-]+#\d+`, then normalise to the URL form and dedupe **per comment**.
 
-A robust approach: extract every substring matching the regex `https://github\.com/{GITHUB_ORG}/[A-Za-z0-9._-]+/pull/\d+` from the raw comment text, regardless of surrounding markdown or `<custom>` wrapping, then dedupe.
+**Ignore** these, which look like PRs but are not this ticket's release artifact:
+- `github.com/…/actions/runs/…` (test-automation results), `github.com/…/tree/<branch>` (branch links) and `releases/tag` URLs.
+- PRs introduced as **`Depends on`**, **`Related`**, **`stacked on`**, **`merge … first`**, **`same files as`**, or **`caused by`** — they belong to another ticket (e.g. `RUX#2042` under BLTE-26957, `#7383` under BLTE-23075, `#7873` under BLI-10135). Report them in Notes if they matter for merge order, but do not add them as this ticket's PR. When two PRs appear in one comment and one is labelled as the dependency, the *other* is the ticket's own.
+- Prose `#NNNN` mentions of earlier, already-released work.
 
-Also capture a `Branch:` / `BR:` value from the same comment when present (for developer follow-up / cross-checking) — but the **PR URL**, not the branch, is the release artifact.
+Also capture a `Branch:` / `BR:` value from the same comment when present — but the **PR URL**, not the branch, is the release artifact.
+
+**One ticket may legitimately own dozens of PRs.** A fix rolled out across tenants (e.g. BLI-5579, an MFA QR-code fix, had one PR in each of 36 single-tenant repos, all listed in one comment) is a normal multi-repo ticket, not a `MULTI-PR` exception. Gate every PR (rate-limit-aware, see Step 3.5b), list each in Dependencies, and report the total in the closing counts. Never collapse the list to "the" PR for the ticket's own tenant.
 
 ### Step 3.3 — Pick the authoritative PR per ticket
 
@@ -177,10 +179,13 @@ So there are **five** repo classes: **ST**, **MT** (`{RELEASE_APP_REPO}`), **RUX
 
 ### Step 3.5 — No PR found
 
-If no PR URL is discoverable in **any** comment on a ticket:
+Before declaring "no PR", prove the thread was read in full: `listJiraIssueComments` in **html**, all pages, `returned == total`, all five shapes in Step 3.2 tried. A truncated or markdown read is not proof.
+
+If no PR reference is discoverable in **any** comment after that:
 - Flag the ticket **NEEDS MANUAL REVIEW** with note `no PR found in ticket comments`.
 - **Exclude** it from the Dependencies/merge PR list.
 - Surface it prominently in the Step 5 report so the user can chase the developer.
+- You may run `gh search prs <TICKET-KEY> --owner {GITHUB_ORG}` and list hits **as leads only**, clearly labelled `found by GitHub search, not in Jira — unconfirmed`. A lead is never added to Dependencies without the user's say-so, and it is never counted in the releasable set. (GitHub search is capped at 30 requests/minute and trips a secondary rate limit under bursts — space calls at least 3s apart.)
 - **Never guess a PR URL** — only report one that was actually found in a comment.
 
 ## Step 3.5b — Check each PR's review state and CI results
@@ -219,6 +224,8 @@ gh api graphql -f query='{
 ```
 
 Replace `REPO` with the repo name (e.g. `{RELEASE_APP_REPO}`, an ST repo) and `N` with the PR number.
+
+**Rate limits.** A release can carry 100+ PRs. Space the GraphQL calls ~1s apart and run long loops as a background command, because GitHub returns a *secondary rate limit* (HTTP 403) on bursts, and `gh search` is capped at 30/minute. If you hit it, stop, check `gh api rate_limit`, and resume later — do not report un-gated PRs as clean.
 
 Evaluate five gates from the single response. A PR can fail more than one; report every gate it fails.
 
@@ -265,7 +272,7 @@ Individual checks with conclusion `SKIPPED` or `NEUTRAL` are also **not** failur
   - **`RUX` → expected, not a defect. Do not flag it and do not exclude the PR.** RUX has `allow_merge_commit: false`, so every merge to `staging` puts **all** remaining open RUX PRs into `BEHIND` — they each need an update before they can merge, even ones that read `CLEAN` a moment earlier. A `BEHIND` RUX PR at triage time therefore tells you only that *someone merged something*, not that this PR is unhealthy. It is handled serially during the merge run (`/releases-merge` Step 4b), which pauses and asks for a rebase each time it hits one.
   - **`{RELEASE_APP_REPO}` / ST → not a blocker either.** These repos allow merge commits, so `/releases-merge` absorbs an out-of-date branch as an ordinary merge. Note it only if something else about the PR is already flagged.
 
-  A `BEHIND` RUX PR still counts toward the clean total, appears in the Dependencies list, and gets review tabs like any other. **The one thing worth saying** — and only when the release contains **more than one** RUX PR — is a single Notes/closing line telling the user to expect roughly one rebase request per additional RUX PR during Phase 3. With N RUX PRs, expect about N−1 pauses. That is a heads-up about pacing, not an exception.
+  A `BEHIND` RUX PR still counts toward the clean total, appears in the Dependencies list, and gets review tabs like any other. **The one thing worth saying** — and only when the release contains **more than one** RUX PR — is a single Notes/closing line that Phase 3 will merge the RUX PRs one at a time (each merge puts the rest behind `staging`, and `/releases-merge` updates each branch itself and merges it, about a minute per PR). That is a heads-up about pacing, not an exception, and authors are **not** asked to rebase.
 
   > **Why this rule changed (2026-09-14).** It previously read "`RUX` → hard blocker", which excluded any `BEHIND` RUX PR from the release. That was wrong: it treated the normal consequence of merging a sibling PR as a defect in the PR that happened to be queued behind it, and in a multi-PR RUX release it would have excluded every PR but the first. The serialization is inherent to the repo's squash-only setting, not a developer mistake.
 - `mergeable == MERGEABLE` with `mergeStateStatus` `CLEAN`, `UNSTABLE`, or `HAS_HOOKS` → passes.
@@ -514,7 +521,7 @@ After the flagged blocks, include a **Releasable set** line:
 Then add only the lines that apply:
 
 - `Excluded (merge conflicts): [ticket] (#PR), …`
-- `Multi-PR RUX release — expect ~{N−1} rebase pauses in Phase 3: {N} RUX PRs queued.` — informational, only when the release has more than one RUX PR. Not an exclusion.
+- `Multi-PR RUX release — {N} RUX PRs queued; Phase 3 merges them one at a time (~1 min each, branches updated automatically).` — informational, only when the release has more than one RUX PR. Not an exclusion.
 - `Excluded (unresolved review comments): [ticket] (#PR), …`
 - `Excluded (not approved / merge blocked): [ticket] (#PR), …`
 - `Excluded (CI failed): [ticket] (#PR — {check name}), …`
@@ -541,6 +548,12 @@ In an exceptions-only report the counts are the **only** representation most req
 
 If any identity fails to balance, **re-derive from the Step 2 ticket list before printing** — do not adjust a number to make the arithmetic work. State each ticket count from the source data, never from a mental tally of the blocks you just wrote.
 
+### Release-size record (for comparison)
+
+Largest release to date: **2026-12-08, story BLTE-28284 — 78 linked tickets, 113 PRs listed at peak, 112 PRs actually merged** (41 ST, 25 MT, 46 RUX; 0 SUTS-API, 0 blt-e2e). BLI-10000 and its telluride PR were added after triage on release day; RUX#2110 (BLTE-26898) was closed as a duplicate of #2095, so that ticket shipped via another PR. It was dominated by two sources: a batch of accessibility fixes (~47 RUX PRs) and BLI-5579, one fix with a PR in each of 36 tenant repos. Expect ~47 serial RUX update-and-merge cycles (~1 min each when automated; overlap conflicts between PRs still need their authors) and ~38 separate ST repos in Phase 3 for a release that size.
+
+When a run's totals exceed these, say so in the closing lines and update this record (new date, story, counts). A release at or above this size is the one most likely to expose truncated comment reads (Step 3.1) and GitHub rate limits (Step 3.5b), so double-check both.
+
 ## Important rules
 
 - **The report is exceptions-only.** Only requests needing review or a decision get a block; clean requests are a count. See Step 5 for the flag criteria. This governs the report alone — triage still runs every gate against every request, and the Step 6 Dependencies list still contains every releasable PR.
@@ -549,6 +562,7 @@ If any identity fails to balance, **re-derive from the Step 2 ticket list before
 - If the Jira API returns an error for a ticket key, note it rather than skipping the ticket.
 - Normalize Jira keys to uppercase.
 - Never guess a PR URL — only report one that was found in a comment.
+- **Read the full comment thread, in HTML, every time (Step 3.1).** The JQL search tool truncates comment bodies to ~500 characters and markdown drops link `href`s, so a PR in a handoff comment's `Links` section reads as "no PR". "No PR found" is only valid after an all-pages HTML read where `returned == total`.
 - **Five PR gates** (Step 3.5b): base targeting, unresolved review comments, approval state, CI/unit tests, and mergeability. Check all five on every PR and report every gate a PR fails. A green CI run does not imply approval, an approval does not imply green CI, and neither one tells you the branch still merges cleanly.
 - **Base targeting is checked first, and a correction invalidates the other gates.** GitHub computes mergeability, merge state and review decision against the PR's declared base. A PR pointing at the wrong base can report `CLEAN`/`MERGEABLE` while being unmergeable into the branch it will actually merge into — so retarget it in triage (Gate 5), then re-run Gates 1–4 against the corrected base. Never pass a Shape A wrong base downstream for `/releases-merge` to fix: by then the release list is closed, and a revealed conflict halts Phase 3 instead of being a grooming decision.
 - **Only two base mismatches are yours to fix (Gate 5, Shape A):** a staging-based repo (`{RELEASE_APP_REPO}`, `RUX`, `SUTS-API`) pointing at `main`/`master`/`production-master`, or an ST repo pointing at `staging`. **Any other base — a feature or ticket branch — is a deliberate stack: report it, exclude it pending the developer's answer, and do not retarget it** (Shape B). Retargeting someone's stack guesses at a dependency you cannot see and produces phantom conflicts.
