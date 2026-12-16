@@ -116,6 +116,19 @@ Skip this step only if no PR exists for the ticket. Otherwise ask for the PR lin
 
 ---
 
+## Step 1.6 — Filer Name Check (XSD)
+
+`<BusinessNameLine1>` is restricted by the form's schema, not by the ticket. Check the filer name from item 4 against it before writing any file.
+
+1. Find the schema. The `transmissionVersion` prefix names the form family (`BCPYV100` → `BCPYv1.00`). Search for it: `{REPOS_PARENT}\MRNexus\app\classes\tenants\*\schema\{prefix}v{version}\{prefix}Types.xsd`. The folder is tenant-specific, so use the tenant that matches the client folder name, and a glob if you are unsure. If you cannot find it, say so and mark the name **unverified** in `REQUIREMENTS.md`; do not guess the rule.
+2. Read `BusinessNameLine1Type` (and `BusinessNameLine2Type` if used). Take the `maxLength` and the `pattern` and the `documentation` text from the file itself, because they vary by schema version and tenant.
+3. Check the filer name against both. If it fails, stop and tell the user which rule it breaks. Do not alter the name yourself.
+4. Record the result in `_ticket\REQUIREMENTS.md` under `## Filer Name Rules`: the XSD path, the max length, the allowed-character pattern, and pass or fail.
+
+Reference, from `BCPYv1.00` (re-read the XSD for the real form; do not rely on this): max 75 characters; A–Z, a–z, 0–9, `#`, `-`, `(`, `)`, `&`, `'` and single spaces only; no leading, trailing or adjacent spaces; no other symbols.
+
+---
+
 ## Step 2 — Extract and Confirm Base Values
 
 From the **ticket**, extract:
@@ -245,6 +258,9 @@ Fields that reject negative values (one rejection file per field):
 ## Rate Source Audit
 {PR link, or "No PR available". Then the Step 1.5 table, or "All rates come from the rate table", or the unverified items.}
 
+## Filer Name Rules
+{Step 1.6 result: XSD path, BusinessNameLine1 maxLength, allowed-character pattern, and whether the filer name passed. Or "unverified — XSD not found".}
+
 ## Screenshots
 
 ### Late Form (2019 Q1 — due 2019-04-30, filed late)
@@ -319,6 +335,16 @@ Report the exact final path to the user when done.
 
 **Rejected — Negative Fields** (one file per field that rejects negatives; TWO `<FilingBody>` elements each)
 16+. `{FormName} - Rejected - {FieldXmlTag} Is Negative.xml` — negate only that one field; all other fields use base late values (on-time body uses base on-time values). Generate one file per gross field AND one for the employees field.
+
+**Rejected — Filer Name (BusinessNameLine1)** (new builds and updates to existing builds only; do not back-fill libraries that are already finished)
+
+Derive these from the limits recorded under `## Filer Name Rules`. Each file is a normal two-body late + on-time file with exact base values; only `<BusinessNameLine1>` changes, and every value is a deliberate violation. Add `<!-- DELIBERATELY INVALID: {rule} -->` on the line.
+- `{FormName} - Rejected - BusinessNameLine1 Too Long.xml` — one character over `maxLength`
+- `{FormName} - Rejected - BusinessNameLine1 Illegal Character.xml` — an otherwise valid name with one disallowed symbol (e.g. a period or a comma)
+- `{FormName} - Rejected - BusinessNameLine1 Adjacent Spaces.xml` — two spaces between words
+- `{FormName} - Rejected - BusinessNameLine1 Leading Or Trailing Space.xml` — a leading space (a trailing-space variant may be added if the XML parser preserves it)
+
+Optionally add `{FormName} - Accepted - BusinessNameLine1 At Max Length.xml` (exactly `maxLength` characters). Skip any file the schema makes meaningless (e.g. no pattern → no illegal-character file). These count toward the file total; report them in the final list.
 
 **Penalty Minimum/Maximum Tests** (ONE `<FilingBody>` each — LATE only; omit entirely if ticket defines no penalty min/max)
 N+1. `{FormName} - Accepted - {PenaltyTag} - Honors Minimum.xml`

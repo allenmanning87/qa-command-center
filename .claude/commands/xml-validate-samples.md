@@ -218,6 +218,8 @@ Spot-check 3–4 files for:
 - `SubmissionId` is `8082552480002feb2421`
 - `ETIN`, `TINTypeValue`, `BusinessNameLine1`, and `IdentificationNumber` match the values recorded in `_ticket\REQUIREMENTS.md` — **do not check against any hardcoded values here**; use whatever was documented for this specific form and filer
 - Form element tag matches the tag from the ticket exactly (case-sensitive)
+- `BusinessNameLine1` in every file **except** the `Rejected - BusinessNameLine1 ...` files satisfies the `maxLength` and pattern recorded under `## Filer Name Rules` in `_ticket\REQUIREMENTS.md`. A violation in an Accepted/other file → **BLOCKER**. If the section is missing, flag an **ISSUE**: older libraries predate this check, so do not require it to be back-filled.
+- If `Rejected - BusinessNameLine1 ...` files exist, each must break exactly one rule recorded there, carry a `DELIBERATELY INVALID` comment, and leave every other field at its correct value. Their absence is **not** a finding.
 
 ---
 
