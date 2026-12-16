@@ -656,9 +656,9 @@ Substitute the following placeholders before submitting:
 | `[CUTOFF]` | `3:00 pm Mountain Time on [day before release date]` — the day before the release date, written as weekday + full date, e.g. `3:00 pm Mountain Time on Monday November 16, 2026` for a Tuesday November 17 release. Preserve whatever cutoff the existing story description already states; only compute a new one if none is present. |
 
 ```
-This story coordinates the [FULL DATE] production release across Munirevs' multi-tenant (MRNexus) and single-tenant (ST repo) platforms.
+This story coordinates the [FULL DATE] production release across MUNIRevs' multi-tenant (MRNexus), single-tenant (ST repo), and new UI (RUX) platforms.
 
-Release process reference: [BLT: Release Cadence and Roles](https://neumo.atlassian.net/wiki/spaces/BBLAT/pages/4026630147/BLT+Release+Cadence+and+Roles)
+Release process reference: [BLT: Release Cadence and Roles](https://neumo.atlassian.net/wiki/spaces/BBLAT/pages/4026630147/BLT+Release+Cadence+and+Roles). It defines the roles named below (release owner, QA Engineer, on-call Sr. Developer) and who currently holds them.
 
 ### Dependencies
 
@@ -674,24 +674,68 @@ Release PRs:
 
 ### Acceptance Criteria
 
-1. **Merge.** Given the PRs in Dependencies are ready, when each is merged to `staging`, then no merge conflicts occur and the resulting `staging` build deploys without error.
-2. **Regression validation.** Given staging regression tests are run, then the run completes with no failures before production deployment begins. If any test fails, the release is held until the QA Engineer determines whether the test needs updating (for example, changed selectors) or the failure is a real bug to send back to the developer.
-3. **Smoke check.** Given production deployment completes, when smoke checks are run, then each Smoke-Check URL listed in Dependencies returns HTTP 200, the primary navigation renders within 10 seconds, and no new 5xx responses appear in the browser network tab. Pre-existing JS console errors are out of scope.
-4. **Notify requesters.** After production deploy is confirmed, a ✅DONE reaction is added to each original release request post in the Microsoft Teams `Release-Requests-Production` channel (team `BLT-Eng`).
-5. **Time logging.** All time spent on this release is logged to this story or its subtasks with activity descriptions before EOD.
+1. **Merge.** Given the PRs in Dependencies are ready (approved, required CI checks passing, no merge conflicts, correct base branch, and no unresolved Copilot review comments), when each is merged to `staging`, then no merge conflicts occur and the resulting `staging` build deploys without error.
+2. **Regression validation.** Given the MRNexus e2e regression suite is run against `staging` (`deploy-production.yml`, "Deploy to automation sites only" mode, in ltc-deployment; ST repos and RUX have no regression suite), then before production deployment begins the run has zero failures, or each failure is signed off by the QA Engineer as a test update (for example, changed selectors) or a bug sent back to the developer. The run link is recorded in a comment on this story. Until then, the release is held.
+3. **Production deploy.** Given regression validation is complete, when the release owner merges each release to production (ST repos to their default branch; MRNexus and RUX via the `staging` → `main` fast-forward) and deploys it, then each deploy completes without error, in the order ST, RUX, MRNexus, and the production site is serving the release.
+4. **Smoke check.** Given production deployment completes, when the release owner runs smoke checks, then the baseline pages (home page, login and primary navigation of each platform released) and each page affected by the tickets linked to this story ("is implemented by" links) return HTTP 200, the primary navigation renders within 10 seconds, and no new 5xx responses appear in the browser network tab. Pre-existing JS console errors are out of scope.
+5. **Failure handling.** Given a production deploy or smoke check fails, when the failure is confirmed, then the release owner stops further deploys, notifies the on-call Sr. Developer to create a hotfix or pull the bugged code out, and records the failure and outcome as a comment on this story. If the fix misses the release day, the release owner coordinates a new date with managers.
+6. **Time logging.** All time spent on this release is logged to this story or its subtasks with activity descriptions before EOD.
 
 ### Definition of Done
 
 1. All Dependencies PRs merged to `staging` with no conflicts (per AC #1).
-2. Regression tests pass or all failures signed off per AC #2.
-3. All Smoke-Check URLs verified healthy after production deploy (per AC #3).
-4. ✅DONE reactions posted to every release request in the Teams `Release-Requests-Production` channel (per AC #4).
-5. Time logged on this story or its subtasks with activity descriptions before EOD (per AC #5).
+2. Regression run has zero failures, or each failure is signed off by the QA Engineer as a test update or a bug sent back to the developer (per AC #2).
+3. All releases merged to production and deployed without error (per AC #3).
+4. Baseline pages and all pages affected by the linked tickets verified healthy after production deploy (per AC #4).
+5. Any production deploy or smoke-check failure resolved or escalated and recorded on this story (per AC #5), or none occurred.
+6. Time logged on this story or its subtasks with activity descriptions before EOD (per AC #6).
+```
+
+### Blank template (for creating the story by hand)
+
+Not used by triage — this is the same description with `[PR LIST]` replaced by placeholder bullets, so the story can be created manually before triage runs. Triage overwrites the whole description (including these placeholders) with the discovered PR list. **Keep this in sync with the Description template above.** `[FULL DATE]` and `[CUTOFF]` are filled in as described in the placeholder table.
+
+```
+This story coordinates the [FULL DATE] production release across MUNIRevs' multi-tenant (MRNexus), single-tenant (ST repo), and new UI (RUX) platforms.
+
+Release process reference: [BLT: Release Cadence and Roles](https://neumo.atlassian.net/wiki/spaces/BBLAT/pages/4026630147/BLT+Release+Cadence+and+Roles). It defines the roles named below (release owner, QA Engineer, on-call Sr. Developer) and who currently holds them.
+
+### Dependencies
+
+Release PRs:
+
+* PR link 1
+* PR link 2
+* PR link 3
+
+### Scope
+
+**In scope:** Deployment of the PRs listed in Dependencies to production on [FULL DATE].
+
+**Out of scope:** any tickets linked after [CUTOFF].
+
+### Acceptance Criteria
+
+1. **Merge.** Given the PRs in Dependencies are ready (approved, required CI checks passing, no merge conflicts, correct base branch, and no unresolved Copilot review comments), when each is merged to `staging`, then no merge conflicts occur and the resulting `staging` build deploys without error.
+2. **Regression validation.** Given the MRNexus e2e regression suite is run against `staging` (`deploy-production.yml`, "Deploy to automation sites only" mode, in ltc-deployment; ST repos and RUX have no regression suite), then before production deployment begins the run has zero failures, or each failure is signed off by the QA Engineer as a test update (for example, changed selectors) or a bug sent back to the developer. The run link is recorded in a comment on this story. Until then, the release is held.
+3. **Production deploy.** Given regression validation is complete, when the release owner merges each release to production (ST repos to their default branch; MRNexus and RUX via the `staging` → `main` fast-forward) and deploys it, then each deploy completes without error, in the order ST, RUX, MRNexus, and the production site is serving the release.
+4. **Smoke check.** Given production deployment completes, when the release owner runs smoke checks, then the baseline pages (home page, login and primary navigation of each platform released) and each page affected by the tickets linked to this story ("is implemented by" links) return HTTP 200, the primary navigation renders within 10 seconds, and no new 5xx responses appear in the browser network tab. Pre-existing JS console errors are out of scope.
+5. **Failure handling.** Given a production deploy or smoke check fails, when the failure is confirmed, then the release owner stops further deploys, notifies the on-call Sr. Developer to create a hotfix or pull the bugged code out, and records the failure and outcome as a comment on this story. If the fix misses the release day, the release owner coordinates a new date with managers.
+6. **Time logging.** All time spent on this release is logged to this story or its subtasks with activity descriptions before EOD.
+
+### Definition of Done
+
+1. All Dependencies PRs merged to `staging` with no conflicts (per AC #1).
+2. Regression run has zero failures, or each failure is signed off by the QA Engineer as a test update or a bug sent back to the developer (per AC #2).
+3. All releases merged to production and deployed without error (per AC #3).
+4. Baseline pages and all pages affected by the linked tickets verified healthy after production deploy (per AC #4).
+5. Any production deploy or smoke-check failure resolved or escalated and recorded on this story (per AC #5), or none occurred.
+6. Time logged on this story or its subtasks with activity descriptions before EOD (per AC #6).
 ```
 
 ### `[PR LIST]` structure
 
-One bullet per PR = **just the PR link** — no Smoke-Check URL, SUTS, or migration annotations in the bullet (those live in the Step 5 report only). Use `[full-url](full-url)` markdown link syntax with the same URL in both positions so Jira renders it clickable:
+One bullet per PR = **just the PR link** — no SUTS or migration annotations in the bullet (those live in the Step 5 report only). Use `[full-url](full-url)` markdown link syntax with the same URL in both positions so Jira renders it clickable:
 
 ```
 * [https://github.com/{GITHUB_ORG}/{st-repo}/pull/{N}](https://github.com/{GITHUB_ORG}/{st-repo}/pull/{N})
