@@ -20,3 +20,6 @@ docs/designs/wip-acceptance-criteria.md
 
 # Local Claude Code overrides (contain org/repo-specific permission rules)
 .claude/settings.local.json
+
+# Claude Code skill trash (replaced/removed skills)
+.claude/skills/.trash/
