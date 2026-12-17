@@ -15,7 +15,7 @@ const db = new Database(path.join(DATA_DIR, 'app.db'));
 // Column additions: ALTER TABLE ... ADD COLUMN ... guarded by a column-existence check.
 db.exec(`CREATE TABLE IF NOT EXISTS collections (name TEXT PRIMARY KEY, data TEXT NOT NULL)`);
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ── JIRA Proxy ────────────────────────────────────────────────────────────────
