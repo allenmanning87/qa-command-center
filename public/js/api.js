@@ -59,14 +59,19 @@ export async function getData(collection) {
  * Save (replace) a local data collection.
  */
 export async function saveData(collection, data) {
-  const res = await fetch(`/api/data/${collection}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || 'Save failed');
-  return result;
+  try {
+    const res = await fetch(`/api/data/${collection}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.error || `Save failed (HTTP ${res.status})`);
+    return result;
+  } catch (err) {
+    alert(`Failed to save "${collection}": ${err.message}\n\nYour change was not stored.`);
+    throw err;
+  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
