@@ -231,8 +231,16 @@ gh pr create \
   --repo {GITHUB_ORG}/{APP_REPO} \
   --base main \
   --head staging \
-  --title "release: {JIRA-1} {JIRA-2} ... {YYYY-MM-DD}"
+  --title "release: {JIRA-1} {JIRA-2} ... {YYYY-MM-DD}" \
+  --body "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 ```
+
+> **AI involvement (from 2026-12-21).** Every PR in the organization now gets an AI involvement section (None, AI-assisted or
+> AI-generated) from a GitHub check, and Claude Code must keep its attribution line on PRs it creates, which is why the body
+> above is not empty. A release PR only merges other people's already-reviewed PRs, so whether Claude's part counts as
+> assisted is the user's call: after creating it, read the PR (`gh pr view {number} --repo {GITHUB_ORG}/{APP_REPO} --json body,labels`),
+> **report which option the check pre-selected, and ask**; never change it silently. Never strip the attribution line.
+
 Title format: list every Jira ticket key from **that repo's** PRs, space-separated, then today's date. Example: `release: PROJ-3761 PROJ-20208 2026-04-13`
 
 Each track gets its **own** release PR with its **own** ticket list — never combine MT and RUX tickets into one title.
