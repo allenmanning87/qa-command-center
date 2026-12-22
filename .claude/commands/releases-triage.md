@@ -108,7 +108,7 @@ Use `listJiraIssueComments` (load it via ToolSearch) once per ticket:
 - **Page until `isLast` is true**, and check that returned comments == `total`. Never trust a result with fewer comments than `total`.
 - **Read all comments, oldest included.** The handoff comment with the PR is often the *oldest* PR-bearing comment (posted once by the developer, with later comments only discussing it). Do not read "the newest N comments" and stop.
 
-**Keep comment bodies out of your own context.** A 77-ticket release is ~600k tokens of HTML. Either parse each saved result file with `node -e` (see the extraction script below), or — for more than ~15 tickets — delegate the scan to read-only subagents (`model: sonnet`), ~25 tickets each, in parallel, with this contract: *list all comments in html, extract PR references by the Step 3.2 rules, return one compact line per ticket (`KEY | total | newest PR comment: date by author -> urls | older PR comments | note`), never paste bodies, report how many tickets were fully scanned.* Cross-check afterwards that the union of reported keys equals the Step 2 list.
+**Keep comment bodies out of your own context.** A 77-ticket release is ~600k tokens of HTML. Either parse each saved result file with `node -e` (see the extraction script below), or — for more than ~15 tickets — delegate the scan to read-only subagents (`model: sonnet`), ~25 tickets each, in parallel, with this contract: *list all comments in html, extract PR references by the Step 3.2 rules, return one compact line per ticket listing **every distinct PR in every comment** as `repo#N (date, author, label as written, introduced-as: own / depends-on / related / superseded)` — do not collapse to "newest" and do not decide ownership yourself, the orchestrator applies Step 3.3 — never paste bodies, report how many tickets were fully scanned.* Cross-check afterwards that the union of reported keys equals the Step 2 list.
 
 **Large response fallback:** if the tool output says it was saved to a file, parse it instead of reading it:
 
@@ -151,9 +151,16 @@ Also capture a `Branch:` / `BR:` value from the same comment when present — bu
 
 ### Step 3.3 — Pick the authoritative PR per ticket
 
-- If multiple **comments** mention PRs → use the PR(s) from the **newest** such comment.
-- If a single comment references **multiple distinct PRs** → list all of them and flag the ticket `MULTI-PR`.
-- If the newest PR-comment and an older one reference **conflicting** PRs for the same repo → trust the newest, flag `LOW` confidence, note the discrepancy.
+**Newest wins per repo, never per ticket.** A ticket's PR set is the **union of every PR named in any comment**, reduced one repo at a time: within a repo the **newest** comment's PR replaces older ones for that repo. A newer comment that names only one repo does **not** retire an older comment's PR in a *different* repo. (Failure 2026-12-22, BLTE-24580: a 12-03 comment gave an `Admin PR:` and a `MRNexus PR:`; a 12-08 comment re-posted only the MRNexus PR. The old "use the newest comment" rule dropped the Admin PR, and the report then said it "isn't linked to this ticket" while it sat labelled as the ticket's own in the thread.)
+
+1. Collect every PR from every comment with its comment date and any label beside it (`Admin PR:`, `MRNexus PR:`, `PR (RUX):` …).
+2. For each repo, keep the newest comment's PR as the ticket's PR. PRs in other repos stay in the set.
+3. **Account for every PR that is not kept.** Each must be classified with evidence, never silently dropped: `superseded` (same repo, newer PR replaces it, or a comment says the work moved), `dependency-labelled` (Step 3.2 ignore rules), `already merged/released` (Step 3.5c), or `closed`. Run `gh pr view` on it for its state. A PR that is open, not dependency-labelled and not superseded is **this ticket's PR** — gate it.
+4. A comment that labels a PR for a specific repo (`Admin PR:`, `<Repo> PR:`) is an explicit statement of ownership and outranks recency.
+5. If a single comment (or the set above) references **multiple distinct PRs** → list all of them and flag the ticket `MULTI-PR`.
+6. If the newest PR-comment and an older one reference **conflicting** PRs for the same repo → trust the newest, flag `LOW` confidence, note the discrepancy.
+
+**Never claim a PR is "not linked", "not part of this ticket" or "belongs elsewhere" without quoting the comment (date, author, label) that says so.** If you cannot, the PR is the ticket's.
 
 ### Step 3.4 — Derive repo and MT/ST classification
 
@@ -550,6 +557,7 @@ In an exceptions-only report the counts are the **only** representation most req
 - `[N] ST + [M] MT + [R] RUX + [E] blt-e2e + [S] SUTS-API` **==** `[X]`
 - Tickets and PRs are **not** 1:1 — a ticket can contribute two PRs (RUX + `{RELEASE_APP_REPO}`), so never assume the PR count equals the linked-ticket count. Derive each independently.
 - The Step 6 Dependencies list contains exactly `[X]` bullets
+- **Every distinct PR the comment scan returned is accounted for:** gated as the ticket's own, or classified (Step 3.3 item 3) with a quoted reason. Diff the scan's full PR list against the gated list before printing; any PR in the scan but not in the gate run is a missed PR, not a footnote.
 
 If any identity fails to balance, **re-derive from the Step 2 ticket list before printing** — do not adjust a number to make the arithmetic work. State each ticket count from the source data, never from a mental tally of the blocks you just wrote.
 
