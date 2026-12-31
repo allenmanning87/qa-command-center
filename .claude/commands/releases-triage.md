@@ -53,13 +53,15 @@ This Jira instance uses two overlapping priority naming schemes. A request is **
 All MCP tools used in this workflow are deferred and **must be loaded via ToolSearch before any other step**. Do this first, in parallel:
 
 ```
-ToolSearch("select:mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql")
-ToolSearch("select:mcp__claude_ai_Atlassian__getJiraIssue")
-ToolSearch("select:mcp__claude_ai_Atlassian__createIssueLink")
-ToolSearch("select:mcp__claude_ai_Atlassian__addWorklogToJiraIssue")
+ToolSearch("select:mcp__claude_ai_Atlassian_MCP__getJiraIssue,mcp__claude_ai_Atlassian_MCP__listJiraIssueComments,mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql,mcp__claude_ai_Atlassian_MCP__atlassianUserInfo,mcp__claude_ai_Atlassian_MCP__editJiraIssue")
 ```
 
-Do not proceed until these tools are confirmed available. (`atlassianUserInfo`, `editJiraIssue`, `getTransitionsForJiraIssue`, and `transitionJiraIssue` are loaded on demand in Phase 2.)
+Do not proceed until these tools are confirmed available. (`transitionJiraIssue` is loaded on demand in Step 7.)
+
+> **Tool names (verified 2026-12-29).** The Atlassian connector's prefix is `mcp__claude_ai_Atlassian_MCP__` (the older `mcp__claude_ai_Atlassian__` prefix no longer exists). Everywhere this skill names a Jira tool without a prefix (`getJiraIssue`, `listJiraIssueComments`, `editJiraIssue`, …) it means the `_MCP__` one.
+> - **`cloudId`** is required on every call. Use `{JIRA_DOMAIN}` — no lookup needed.
+> - **`getJiraIssue` needs `view: "full"`** in Step 2. The default compact view omits `issuelinks`, which are the release requests.
+> - **`createIssueLink`, `addWorklogToJiraIssue` and `getTransitionsForJiraIssue` are not direct tools** on this connector. If one is needed, call `discover` to get the exact operation name, then run it with `executeWrite` (or `executeRead` for transitions), passing `cloudId` at the top level.
 
 ## Step 1 — Resolve today's release story
 
@@ -276,9 +278,12 @@ Individual checks with conclusion `SKIPPED` or `NEUTRAL` are also **not** failur
 - `isDraft == true` → flag `⚠ DRAFT PR — not ready to merge`.
 - `mergeStateStatus == BLOCKED` → merge blocked by branch protection (missing required approval or a required check). Pair this with the Gate 2 / Gate 3 finding that explains *why*.
   - **`ai-attribution` required workflow (from 2026-12-21).** Every repo in the org has an `ai-attribution` ruleset that requires the `ai-attribution` workflow on the **default branch only**. The workflow runs on `opened` / `edited` / `synchronize` / `reopened`, so a PR opened before the rollout has never run it. It shows **no checks at all**, `reviewDecision == APPROVED`, and `mergeStateStatus == BLOCKED`, which looks like an unexplained block. Flag it as `⚠ BLOCKED — ai-attribution check has not run (edit the PR description or push a commit to trigger it)`.
-    - **Applies to** ST PRs, whose base is the repo's default branch (`master`, `production-master`, `main`). It does **not** apply to staging-based PRs (`{RELEASE_APP_REPO}`, `RUX`, `SUTS-API`, and `admin`), because their base is `staging`. It reaches those repos only when the `staging` → `main` release PR is opened (`/releases-merge` Step 4c).
+    - **Applies to** ST PRs, whose base is the repo's default branch (`master`, `production-master`, `main`). It does **not** apply to staging-based PRs (`{RELEASE_APP_REPO}`, `RUX`, `SUTS-API`), because their base is `staging`. It reaches those repos only when the `staging` → `main` release PR is opened (`/releases-merge` Step 4c). **`admin` is an ST repo, not a staging-based one:** its `staging` branch exists but is stale (observed 2026-12-23: 0 ahead, 193 behind `master`), and a PR based on it is a Gate 5 Shape A wrong base. An older line in this file listed `admin` as staging-based; that was wrong and caused `admin#735` to slip through triage unflagged.
+    - **A Shape A retarget can itself trigger this block.** Retargeting an ST PR from `staging` to the default branch makes the `ai-attribution` requirement apply to it for the first time, so a PR that read `CLEAN` against `staging` can read `BLOCKED` the moment it is retargeted (seen on `admin#735`, 2026-12-23). After any retarget, re-read the state and, if it is `BLOCKED` with no checks, report the `ai-attribution` flag in the same block as the `WRONG BASE` flag, naming the author, so the fix is requested during grooming and not discovered at merge time.
     - **Detect it:** `statusCheckRollup` is empty (or has no `ai-attribution` entry), `mergeStateStatus == BLOCKED`, and `reviewDecision == APPROVED`. Confirm with `gh api repos/{GITHUB_ORG}/{repo}/rulesets --jq '.[]|"\(.name) \(.enforcement)"'`, which should list `ai-attribution active`. If the PR is not yet approved, report the missing approval first.
     - **Do not trigger it yourself.** Editing the description or pushing a commit modifies someone else's PR; tell the user and name the author. Once triggered the workflow pre-fills the AI involvement boxes ("None" by default), and the author should check the one that is accurate.
+    - **The `staging` → `main` release PR is subject to it too.** It is not an ST PR, but its base is the default branch, so the same ruleset blocks its `/fast-forward` (`MRNexus#8057`, 2026-12-29: rejected five times with `Required workflow 'ai-attribution' is not satisfied`; merged only on a bypass). `/releases-merge` Step 4c now creates it with `AI-assisted` pre-checked; note that in grooming so nobody is surprised at merge time.
+    - **Remedy to suggest to authors of blocked ST PRs:** the team's `pre-push-pr-link` git hook (team chat, 2026-12-29) prints a pre-filled "Create PR" link with the AI involvement section and **AI-assisted** already selected, so the check labels the PR correctly on open. It does not run in Husky repos (RUX) and only prints a link, so it does not help PRs already open; for those the author edits the description to trigger the check.
     - A PR with this flag is **not** a hard exclusion if the author can trigger the run before the release list closes; note that in the report.
 - `mergeStateStatus == BEHIND` → the branch is behind its base. **This is never a triage-time blocker, in any repo.**
   - **`RUX` → expected, not a defect. Do not flag it and do not exclude the PR.** RUX has `allow_merge_commit: false`, so every merge to `staging` puts **all** remaining open RUX PRs into `BEHIND` — they each need an update before they can merge, even ones that read `CLEAN` a moment earlier. A `BEHIND` RUX PR at triage time therefore tells you only that *someone merged something*, not that this PR is unhealthy. It is handled serially during the merge run (`/releases-merge` Step 4b), which pauses and asks for a rebase each time it hits one.
@@ -292,6 +297,13 @@ Individual checks with conclusion `SKIPPED` or `NEUTRAL` are also **not** failur
 > **`mergeable` can return `UNKNOWN`.** GitHub computes mergeability lazily — the first query after a push often returns `UNKNOWN` with `mergeStateStatus: UNKNOWN`. This is **not** a result. Wait a few seconds and re-query any PR that returns `UNKNOWN`, and only report a conflict once GitHub actually reports `CONFLICTING`. Never report `UNKNOWN` as either passing or failing.
 
 ### Gate 5 — Base branch targeting (`baseRefName`)
+
+> **Gate 5 is a mechanical check, run on every PR, and it must produce visible output.** On 2026-12-23 an ST PR (`admin#735`) was based on `staging` while its repo default was `master`; the gate query returned both values, but nobody compared them, the PR was reported clean, and the mismatch surfaced only in `/releases-merge`. To prevent a repeat:
+>
+> 1. In the same script that runs the GraphQL gate query, also request `defaultBranchRef { name }` for the repo, and compute `expectedBase` per the table below (`staging` for `{RELEASE_APP_REPO}` / `RUX` / `SUTS-API`, the repo's default branch for everything else, `blt-e2e` included).
+> 2. **Print a base-check table before writing the report**: one line per PR — `repo#N  base=…  expected=…  OK | MISMATCH(Shape A) | MISMATCH(Shape B)`. A script that prints `baseRefName` and `defaultBranchRef` side by side without comparing them does not satisfy this gate.
+> 3. Any `MISMATCH` row gets handled per Shape A / Shape B below **before** Gates 1–4 are trusted, and appears in the report as a `⚠ WRONG BASE` or `⚠ STACKED PR` block. A mismatch may never be dropped silently, whatever the PR's other gates say.
+> 4. The Step 5 reconcile section includes the count `base mismatches found: {k}` (0 is a valid and useful value — it proves the check ran).
 
 **A wrong base invalidates every other gate on this PR.** GitHub computes `mergeable`, `mergeStateStatus` and `reviewDecision` against whatever base the PR currently declares. If that base is wrong, a `CLEAN`/`MERGEABLE` result only proves the branch merges into a branch it was never going to merge into — it says nothing about the branch it will actually be merged into. So this gate runs **before** you trust Gates 1–4, and a base correction requires **re-running Gates 1–4** afterward.
 
@@ -500,6 +512,8 @@ Everything else — **HIGH confidence, no unresolved comments, no blackout hold,
 
 ### Format
 
+> **Every ticket and PR reference in the report is a clickable markdown link — everywhere it appears, not only in the `JIRA:` / `PR:` lines.** That covers block headings, Notes, and every closing line (`Excluded …`, `Partial fix …`, `Flagged but kept …`, `Merge order …`, etc.). Write a ticket as `[BLTE-12345](https://{JIRA_BASE_URL}/browse/BLTE-12345)` and a PR as `[MRNexus#7507](https://github.com/{GITHUB_ORG}/MRNexus/pull/7507)` — short label, full URL. A bare `BLTE-12345` or `RUX#2018` is never acceptable, because the user reads the report to click through and act. Build the links from the same ticket→PR map used for the gates so they cannot drift from the data.
+
 ---
 
 **Pending Release Requests — [today's date]**
@@ -512,7 +526,7 @@ Everything else — **HIGH confidence, no unresolved comments, no blackout hold,
 
 #### ⚠ Needs your review
 
-**[TICKET-KEY]** — [ticket summary] — [status]
+**[[TICKET-KEY]]([full Jira URL])** — [ticket summary] — [status]
 JIRA: [full URL]
 PR: [full GitHub URL(s)] _(SUTS)_ _(has migrations — run manually)_ ← append `_(SUTS)_` only if Step 3.7 flagged the ticket; append `_(has migrations — run manually)_` only if Step 3.6 detected migrations; omit either or both otherwise. Order is `_(SUTS)_` first, then `_(has migrations — run manually)_`. For MULTI-PR, list every PR.
 Flag: [the specific reason(s) this needs review — e.g. `⚠ MERGE CONFLICTS — needs rebase`, `⚠ DRAFT PR — not ready to merge`, `⚠ UNRESOLVED COMMENTS — send back to developer (N threads)`, `⚠ NOT APPROVED — merge blocked, no approver`, `⚠ CHANGES REQUESTED — send back to developer`, `⚠ CI FAILED — {check names}`, `⚠ CI PENDING — {check names}`, `⛔ {priority} — HELD (release blackout, not P0/P1)`, `MULTI-PR`, `NEEDS MANUAL REVIEW — no PR found in ticket comments`, `QA reported failure after approval`. List **every** gate the PR fails, not just the first.]
@@ -530,7 +544,7 @@ Notes: [what the user needs in order to decide — who left the unresolved threa
 After the flagged blocks, include a **Releasable set** line:
 `Releasable set: [X] PRs — [N] ST ([list repos]) + [M] MT + [R] RUX + [E] blt-e2e (released last, after the MRNexus deploy) + [S] SUTS-API (released by `{SUTS_API_RELEASE_OWNER}`).` (omit a term whose count is zero)
 
-Then add only the lines that apply:
+Then add only the lines that apply (every `[ticket]` and `#PR` below is a markdown link with its full URL, per the Format note above — for a PR use `[repo#N](full PR URL)`, not a bare `#N`):
 
 - `Excluded (merge conflicts): [ticket] (#PR), …`
 - `Multi-PR RUX release — {N} RUX PRs queued; Phase 3 merges them one at a time (~1 min each, branches updated automatically).` — informational, only when the release has more than one RUX PR. Not an exclusion.
@@ -557,6 +571,7 @@ In an exceptions-only report the counts are the **only** representation most req
 - `[N] ST + [M] MT + [R] RUX + [E] blt-e2e + [S] SUTS-API` **==** `[X]`
 - Tickets and PRs are **not** 1:1 — a ticket can contribute two PRs (RUX + `{RELEASE_APP_REPO}`), so never assume the PR count equals the linked-ticket count. Derive each independently.
 - The Step 6 Dependencies list contains exactly `[X]` bullets
+- **The Gate 5 base-check table was printed and covers all `[P]` gated PRs** (every PR has an `OK` or `MISMATCH` row), and `base mismatches found: {k}` matches the number of `⚠ WRONG BASE` / `⚠ STACKED PR` blocks in the report. A report with zero base blocks must still state `base mismatches found: 0`.
 - **Every distinct PR the comment scan returned is accounted for:** gated as the ticket's own, or classified (Step 3.3 item 3) with a quoted reason. Diff the scan's full PR list against the gated list before printing; any PR in the scan but not in the gate run is a missed PR, not a footnote.
 
 If any identity fails to balance, **re-derive from the Step 2 ticket list before printing** — do not adjust a number to make the arithmetic work. State each ticket count from the source data, never from a mental tally of the blocks you just wrote.
@@ -639,9 +654,10 @@ The story already exists — this step **verifies and populates**, it does not c
 
 Before editing any Jira issue, load `atlassianUserInfo` and `editJiraIssue` via ToolSearch and call `atlassianUserInfo` to resolve the current user's Atlassian `accountId`. Store the result as `{ACCOUNT_ID}` for all subsequent `editJiraIssue` calls in this phase.
 
+Both were already loaded in the pre-flight batch. If not, load them:
+
 ```
-ToolSearch("select:mcp__claude_ai_Atlassian__atlassianUserInfo")
-ToolSearch("select:mcp__claude_ai_Atlassian__editJiraIssue")
+ToolSearch("select:mcp__claude_ai_Atlassian_MCP__atlassianUserInfo,mcp__claude_ai_Atlassian_MCP__editJiraIssue")
 ```
 
 ### Ensure fields are populated
@@ -893,8 +909,8 @@ Once both subtasks are found, ensure each is configured (set only fields that ar
    - `timetracking: {"originalEstimate": "1h"}`
    - `description`: `"One QA engineer's manual testing effort"` (if not already populated)
    - `customfield_14515` (Capex Task): `{"id": "16504"}` ("Manual Testing") (if not already populated)
-2. Log 1h of work: call `addWorklogToJiraIssue` with `timeSpent: "1h"`
-3. Transition to Closed: load `getTransitionsForJiraIssue` and `transitionJiraIssue` via ToolSearch, use `getTransitionsForJiraIssue` to find the "Closed" transition ID (last observed: `431`), then call `transitionJiraIssue`
+2. Log 1h of work: `addWorklogToJiraIssue` is not a direct tool — `discover` it, then run it via `executeWrite` with `timeSpent: "1h"`
+3. Transition to Closed: load `transitionJiraIssue` via ToolSearch; find the "Closed" transition ID via `discover` → `executeRead` (transitions lookup; last observed ID: `431`), then call `transitionJiraIssue`
 
 ### Description review (AI Ticket Quality Review)
 

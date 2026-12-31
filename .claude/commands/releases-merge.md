@@ -232,14 +232,27 @@ gh pr create \
   --base main \
   --head staging \
   --title "release: {JIRA-1} {JIRA-2} ... {YYYY-MM-DD}" \
-  --body "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+  --body "$(printf '🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n## AI involvement (check one)\n- [ ] AI-generated: an agent wrote most of the code in this PR\n- [x] AI-assisted: a person wrote it with help from Claude\n- [ ] None\n\n## AI review (optional)\n- [ ] AI-reviewed: Claude reviewed this PR\n')"
 ```
+Create the PR **with the AI involvement section already in the body and `AI-assisted` checked** (same idea as the team's `pre-push-pr-link` hook, Teams 2026-12-29: the check fires on `opened`, reads the pre-filled box, and applies the matching label itself — no edit-then-fix-the-label dance).
 
 > **AI involvement (from 2026-12-21).** Every PR in the organization now gets an AI involvement section (None, AI-assisted or
 > AI-generated) from a GitHub check, and Claude Code must keep its attribution line on PRs it creates, which is why the body
-> above is not empty. A release PR only merges other people's already-reviewed PRs, so whether Claude's part counts as
-> assisted is the user's call: after creating it, read the PR (`gh pr view {number} --repo {GITHUB_ORG}/{APP_REPO} --json body,labels`),
-> **report which option the check pre-selected, and ask**; never change it silently. Never strip the attribution line.
+> above is not empty. The check pre-selects **AI-generated** because it sees the attribution line, but that is inaccurate:
+> a release PR contains no code Claude wrote — it only merges other people's already-reviewed PRs. Claude's part (merging,
+> updating RUX branches, building the PR title from the ticket keys, cancelling stale CI runs) is mechanical release work
+> directed by the user. **Standing decision (user, 2026-12-23): set every release PR to AI-assisted.** The body in the command
+> above already has only `- [x] AI-assisted` checked. Right after creating the PR, verify the end state:
+> `gh pr view {number} --repo {GITHUB_ORG}/{APP_REPO} --json body,labels` must show `- [x] AI-assisted` as the only checked
+> involvement box, label `ai-assisted` **present** and `ai-generated` **absent**, and the `label` job of the `ai-attribution`
+> workflow `SUCCESS` on the head SHA. **The end state is the `ai-assisted` label, not "no AI label".** The old advice (no
+> `ai-assisted` label exists, so remove `ai-generated` and leave none) is obsolete: the `ai-assisted` label exists as of
+> 2026-12-29, and on release PR `MRNexus#8057` leaving no label did not satisfy the rule — five `/fast-forward` attempts were
+> rejected with `Required workflow 'ai-attribution' is not satisfied`, and it only merged when another engineer's attempt bypassed the rule.
+> If the label is wrong (e.g. the check applied `ai-generated` anyway, and it does not refresh after a body edit), fix it:
+> `gh pr edit {number} --repo {GITHUB_ORG}/{APP_REPO} --remove-label ai-generated --add-label ai-assisted`. Report the final
+> checkbox and label state. Do not ask each time; only deviate if the user says a release actually included Claude-written
+> code. Never strip the attribution line.
 
 Title format: list every Jira ticket key from **that repo's** PRs, space-separated, then today's date. Example: `release: PROJ-3761 PROJ-20208 2026-04-13`
 
@@ -308,6 +321,18 @@ Each track's gate is independent and authorized separately — a green MT regres
 
 ### 4e — Trigger fast-forward merge
 Only after Phase 4 has passed **and** the user has explicitly authorized `/fast-forward` (via the Phase 4 Step 4 prompt):
+
+**Pre-flight — `ai-attribution` (the default-branch ruleset requires it on the `staging` → `main` push).** Before posting, run
+`gh pr view {number} --repo {GITHUB_ORG}/{APP_REPO} --json labels,statusCheckRollup` and confirm the `label` job (workflow `ai-attribution`)
+is `SUCCESS` and the labels are `ai-assisted` present / `ai-generated` absent (see 4c). If not, fix it per 4c first; do not post
+`/fast-forward` on a PR that already fails this.
+
+**One attempt, then stop.** After posting, read the `govosgitbot` reply. If it contains `Required workflow 'ai-attribution' is not
+satisfied` (`GH013`), **do not re-post `/fast-forward`** — retrying never helps (`MRNexus#8057`, 2026-12-29: five attempts by two
+people, same rejection). Report the rejection with the comment URL and tell the user it needs a repo admin whose push can bypass
+the ruleset (the attempt that finally merged logged `Bypassed rule violations`); the user decides who to ask. No tag exists until it
+lands, so Phase 5 does not start. Note the unresolved question: the `label` job passed (17:11 UTC) yet the push was still rejected,
+so a green check alone is not proof the push will be accepted.
 ```
 MSYS_NO_PATHCONV=1 gh pr comment {staging_pr_number} --repo {GITHUB_ORG}/{APP_REPO} --body "/fast-forward"
 ```
@@ -528,7 +553,7 @@ gh pr view {number} --repo {GITHUB_ORG}/{repo} --json state,mergeable,mergeState
 - `MERGED` → already done, skip with a note.
 - `CONFLICTING` / `DIRTY` → **stop per the section above.** Do not attempt the merge.
 - `UNKNOWN` → GitHub has not finished computing mergeability (normal within seconds of a prior merge). Wait and re-query; never treat it as either pass or fail.
-- `BLOCKED` with `reviewDecision == APPROVED` and **no checks reported** on an **ST PR** (base = the repo's default branch) → the required `ai-attribution` workflow has not run on it (from 2026-12-21; every repo's `ai-attribution` ruleset requires it on the default branch, and it triggers on `opened` / `edited` / `synchronize` / `reopened`, so a PR opened earlier never ran it). Do **not** attempt `gh pr merge`, and do not use admin or bypass flags. Report `⚠ BLOCKED — ai-attribution check has not run` with the PR author, tell the user that editing the PR description or pushing a commit triggers it, and let them decide. Skip that PR and continue; it is not a conflict, so it does not stop the repo's run. Re-read its state at the end of the run in case the author has triggered it. Staging-based PRs (`{RELEASE_APP_REPO}`, `RUX`, `SUTS-API`, `admin`) are not affected until the release PR targets `main`.
+- `BLOCKED` with `reviewDecision == APPROVED` and **no checks reported** on an **ST PR** (base = the repo's default branch) → the required `ai-attribution` workflow has not run on it (from 2026-12-21; every repo's `ai-attribution` ruleset requires it on the default branch, and it triggers on `opened` / `edited` / `synchronize` / `reopened`, so a PR opened earlier never ran it). Do **not** attempt `gh pr merge`, and do not use admin or bypass flags. Report `⚠ BLOCKED — ai-attribution check has not run` with the PR author, tell the user that editing the PR description or pushing a commit triggers it, and let them decide. Skip that PR and continue; it is not a conflict, so it does not stop the repo's run. Re-read its state at the end of the run in case the author has triggered it. Staging-based PRs (`{RELEASE_APP_REPO}`, `RUX`, `SUTS-API`) are not affected until the release PR targets `main`.
 - `MERGEABLE` with `CLEAN` / `UNSTABLE` / `HAS_HOOKS` / `BEHIND` → merge it.
 
 **Merge one PR per tool call when a loop would hide a stop condition.** A shell loop that merges many PRs cannot pause to ask, and an interrupted loop may have already completed some of its merges — leaving the run's own status report wrong. If a loop is used, it must re-check each PR's state before its merge and `break` on a conflict rather than `continue`.
