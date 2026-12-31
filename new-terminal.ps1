@@ -25,6 +25,12 @@ if (Test-Path $envFile) {
 }
 
 $root = if ($Repo -eq "") { $PSScriptRoot } else { Join-Path $reposParent $Repo }
+# Repos live in a per-org folder ($reposParent\<org>\<repo>); search those if not at the top level
+if ($Repo -ne "" -and -not (Test-Path $root)) {
+    $hit = Get-ChildItem -Directory $reposParent | ForEach-Object { Join-Path $_.FullName $Repo } |
+           Where-Object { Test-Path (Join-Path $_ ".git") } | Select-Object -First 1
+    if ($hit) { $root = $hit }
+}
 $claude = "$env:APPDATA\npm\claude"
 $sh = New-Object -ComObject Shell.Application
 

@@ -120,7 +120,7 @@ Skip this step only if no PR exists for the ticket. Otherwise ask for the PR lin
 
 `<BusinessNameLine1>` is restricted by the form's schema, not by the ticket. Check the filer name from item 4 against it before writing any file.
 
-1. Find the schema. The `transmissionVersion` prefix names the form family (`BCPYV100` → `BCPYv1.00`). Search for it: `{REPOS_PARENT}\MRNexus\app\classes\tenants\*\schema\{prefix}v{version}\{prefix}Types.xsd`. The folder is tenant-specific, so use the tenant that matches the client folder name, and a glob if you are unsure. If you cannot find it, say so and mark the name **unverified** in `REQUIREMENTS.md`; do not guess the rule.
+1. Find the schema. The `transmissionVersion` prefix names the form family (`BCPYV100` → `BCPYv1.00`). Search for it: `{REPOS_PARENT}\{GITHUB_ORG}\MRNexus\app\classes\tenants\*\schema\{prefix}v{version}\{prefix}Types.xsd`. The folder is tenant-specific, so use the tenant that matches the client folder name, and a glob if you are unsure. If you cannot find it, say so and mark the name **unverified** in `REQUIREMENTS.md`; do not guess the rule.
 2. Read `BusinessNameLine1Type` (and `BusinessNameLine2Type` if used). Take the `maxLength` and the `pattern` and the `documentation` text from the file itself, because they vary by schema version and tenant.
 3. Check the filer name against both. If it fails, stop and tell the user which rule it breaks. Do not alter the name yourself.
 4. Record the result in `_ticket\REQUIREMENTS.md` under `## Filer Name Rules`: the XSD path, the max length, the allowed-character pattern, and pass or fail.
