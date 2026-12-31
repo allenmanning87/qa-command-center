@@ -42,7 +42,7 @@ topbar (48px) → tab-bar (42px) → token-banner (conditional) → #content.con
 
 ## Multi-repo convention
 
-All sibling repos live at `<REPOS_PARENT>\<repo-name>` alongside this one. `REPOS_PARENT` is set in `.env` (default: `C:\Git-Repositories`). The `/terminal` command and `new-terminal` scripts read this value automatically — no other configuration needed when adding a new repo.
+Sibling repos live at `<REPOS_PARENT>\<repo-name>` alongside this one, or under a per-GitHub-org folder: `<REPOS_PARENT>\<org>\<repo-name>` (the `new-terminal` scripts search both). `REPOS_PARENT` is set in `.env` (default: `C:\Git-Repositories`). The `/terminal` command and `new-terminal` scripts read this value automatically — no other configuration needed when adding a new repo.
 
 ## New machine setup
 

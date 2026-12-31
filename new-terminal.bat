@@ -38,6 +38,8 @@ if "%FIRST:~0,1%"=="/" (
 
 REM Otherwise, first arg is a repo name
 set "TARGET=%REPOS_PARENT%\%~1"
+REM Repos live in a per-org folder (%REPOS_PARENT%\<org>\<repo>); fall back to a search of those
+if not exist "%TARGET%" for /d %%d in ("%REPOS_PARENT%\*") do if exist "%%d\%~1\.git" set "TARGET=%%d\%~1"
 if not "%~2"=="" set "PRESEED=%~2"
 
 :run
