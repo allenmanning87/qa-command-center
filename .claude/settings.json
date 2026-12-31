@@ -3,7 +3,10 @@
     "allow": [
       "mcp__claude_ai_Atlassian_MCP__createJiraIssue",
       "mcp__claude_ai_Atlassian_MCP__editJiraIssue",
-      "mcp__claude_ai_Atlassian_MCP__transitionJiraIssue"
+      "mcp__claude_ai_Atlassian_MCP__createIssueLink",
+      "mcp__claude_ai_Atlassian_MCP__addWorklogToJiraIssue",
+      "mcp__claude_ai_Atlassian_MCP__transitionJiraIssue",
+      "mcp__claude_ai_Atlassian_MCP__executeWrite"
     ]
   }
 }
